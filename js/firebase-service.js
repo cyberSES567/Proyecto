@@ -33,7 +33,8 @@ import { buildTicketEmailPayload, sendEmailViaEmailJS } from "./email-service.js
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = initializeFirestore(app, {
-  experimentalForceLongPolling: true
+  experimentalForceLongPolling: true,
+  useFetchStreams: false
 });
 
 let analytics = null;
