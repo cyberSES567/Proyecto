@@ -1,0 +1,513 @@
+import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+import { getAnalytics } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-analytics.js";
+import {
+  getAuth,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  signOut,
+  onAuthStateChanged
+} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+import {
+  getFirestore,
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  setDoc,
+  addDoc,
+  updateDoc,
+  query,
+  where,
+  orderBy,
+  onSnapshot,
+  runTransaction,
+  serverTimestamp,
+  Timestamp,
+  arrayUnion
+} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+
+import { firebaseConfig, ticketConfig } from "./config.js";
+import { sanitizeText, hasInjectionSignature, isValidEmail } from "./security.js";
+import { buildTicketEmailPayload, sendEmailViaEmailJS } from "./email-service.js";
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+
+let analytics = null;
+try {
+  analytics = getAnalytics(app);
+} catch {
+  // Analytics puede ser bloqueado por extensiones de privacidad
+}
+
+export { auth, db, analytics };
+
+// --- Autenticacion y Perfil RBAC ---
+
+export async function loginUser(email, password) {
+  const cleanEmail = sanitizeText(email, 150);
+  if (!isValidEmail(cleanEmail)) {
+    throw new Error("Correo electronico invalido.");
+  }
+  const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+  const profile = await getUserProfile(cred.user.uid);
+  if (!profile || profile.active === false) {
+    await signOut(auth);
+    throw new Error("Tu cuenta no tiene un perfil activo asignado. Contacta al administrador.");
+  }
+  return profile;
+}
+
+export async function logoutUser() {
+  await signOut(auth);
+}
+
+export async function getUserProfile(uid) {
+  const snap = await getDoc(doc(db, "users", uid));
+  if (!snap.exists()) return null;
+  return { uid: snap.id, ...snap.data() };
+}
+
+export function observeAuth(callback) {
+  return onAuthStateChanged(auth, async (user) => {
+    if (!user) {
+      callback(null);
+      return;
+    }
+    try {
+      const profile = await getUserProfile(user.uid);
+      callback(profile);
+    } catch (err) {
+      console.error("Error cargando perfil:", err);
+      callback(null);
+    }
+  });
+}
+
+// --- Gestion de Usuarios (Solo Admin) ---
+
+export async function listUsersByRole(role = null) {
+  const usersRef = collection(db, "users");
+  const q = role ? query(usersRef, where("role", "==", role)) : usersRef;
+  const snap = await getDocs(q);
+  return snap.docs.map((d) => ({ uid: d.id, ...d.data() }));
+}
+
+/**
+ * Crea un usuario en Firebase Auth usando una instancia secundaria
+ * para no cerrar la sesion del Administrador actual, y guarda su rol en Firestore.
+ */
+export async function adminCreateUser({ name, email, password, role }) {
+  const cleanName = sanitizeText(name, 100);
+  const cleanEmail = sanitizeText(email, 150);
+  if (hasInjectionSignature(cleanName) || hasInjectionSignature(cleanEmail)) {
+    throw new Error("Entrada rechazada por validacion de seguridad.");
+  }
+  if (!cleanName || cleanName.length < 2) throw new Error("Nombre invalido.");
+  if (!isValidEmail(cleanEmail)) throw new Error("Correo invalido.");
+  if (!["admin", "tecnico", "cliente"].includes(role)) throw new Error("Rol invalido.");
+  if (!password || password.length < 6) throw new Error("La contrasena debe tener al menos 6 caracteres.");
+
+  const secondaryName = "SecondaryUserCreator";
+  const existing = getApps().find((a) => a.name === secondaryName);
+  const secondaryApp = existing || initializeApp(firebaseConfig, secondaryName);
+  const secondaryAuth = getAuth(secondaryApp);
+
+  const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, password);
+  await signOut(secondaryAuth);
+
+  const uid = cred.user.uid;
+  await setDoc(doc(db, "users", uid), {
+    name: cleanName,
+    email: cleanEmail,
+    role,
+    active: true,
+    createdAt: serverTimestamp()
+  });
+
+  return { uid, name: cleanName, email: cleanEmail, role, active: true };
+}
+
+export async function adminUpdateUserRole(uid, { role, active }) {
+  if (!["admin", "tecnico", "cliente"].includes(role)) throw new Error("Rol invalido.");
+  await updateDoc(doc(db, "users", uid), {
+    role,
+    active: Boolean(active)
+  });
+}
+
+// --- Trazabilidad ---
+
+async function addTimelineEntry(ticketId, { action, detail, actor }) {
+  await addDoc(collection(db, "tickets", ticketId, "timeline"), {
+    action: sanitizeText(action, 100),
+    detail: sanitizeText(detail || "", 1000),
+    actorId: actor.uid,
+    actorName: sanitizeText(actor.name || actor.email, 100),
+    actorRole: actor.role,
+    timestamp: serverTimestamp()
+  });
+}
+
+export function subscribeTimeline(ticketId, callback) {
+  const q = query(
+    collection(db, "tickets", ticketId, "timeline"),
+    orderBy("timestamp", "asc")
+  );
+  return onSnapshot(q, (snap) => {
+    const items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    callback(items);
+  });
+}
+
+// --- Generacion Correlativa y Creacion de Tickets ---
+
+export async function createTicket({ title, description, clientId, clientName, clientEmail, assignedTechId, assignedTechName, prefix }, actor) {
+  const cleanTitle = sanitizeText(title, 200);
+  const cleanDesc = sanitizeText(description, 2000);
+  const cleanPrefix = sanitizeText(prefix || ticketConfig.codePrefix, 4).toUpperCase() || "SL";
+
+  if (hasInjectionSignature(cleanTitle) || hasInjectionSignature(cleanDesc)) {
+    throw new Error("Contenido rechazado por politicas anti-inyeccion.");
+  }
+  if (cleanTitle.length < 3) throw new Error("El titulo debe tener al menos 3 caracteres.");
+  if (!clientId || !isValidEmail(clientEmail || "")) {
+    throw new Error("Selecciona un cliente valido con correo electronico.");
+  }
+
+  const counterRef = doc(db, "counters", "tickets");
+  const ticketRef = doc(collection(db, "tickets"));
+
+  const retentionDate = new Date(Date.now() + ticketConfig.retentionDays * 24 * 60 * 60 * 1000);
+  const retentionUntil = Timestamp.fromDate(retentionDate);
+  const initialStatus = assignedTechId ? "asignado" : "abierto";
+
+  const generatedCode = await runTransaction(db, async (tx) => {
+    const counterSnap = await tx.get(counterRef);
+    const currentSeq = counterSnap.exists() ? Number(counterSnap.data().seq || 0) : 0;
+    const nextSeq = currentSeq + 1;
+    const code = `${cleanPrefix}${String(nextSeq).padStart(ticketConfig.padLength, "0")}`;
+
+    tx.set(counterRef, { seq: nextSeq, updatedAt: serverTimestamp() }, { merge: true });
+    tx.set(ticketRef, {
+      code,
+      title: cleanTitle,
+      description: cleanDesc,
+      status: initialStatus,
+      openedById: actor.uid,
+      openedByName: sanitizeText(actor.name || actor.email, 100),
+      clientId,
+      clientName: sanitizeText(clientName, 100),
+      clientEmail: sanitizeText(clientEmail, 150),
+      assignedTechId: assignedTechId || "",
+      assignedTechName: sanitizeText(assignedTechName || "", 100),
+      arrivalTime: null,
+      startTime: null,
+      endTime: null,
+      closedAt: null,
+      closedById: "",
+      closedByName: "",
+      pendingReason: "",
+      photos: {
+        inicio: [],
+        desarrollo: [],
+        fin: []
+      },
+      ritUrl: "",
+      ritFilename: "",
+      signatureUrl: "",
+      signerName: "",
+      signatureSource: "",
+      signedAt: null,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      retentionUntil
+    });
+
+    return code;
+  });
+
+  await addTimelineEntry(ticketRef.id, {
+    action: "Ticket creado",
+    detail: `Caso ${generatedCode} abierto por ${actor.name}${assignedTechName ? ` y asignado a ${assignedTechName}` : ""}.`,
+    actor
+  });
+
+  return { id: ticketRef.id, code: generatedCode };
+}
+
+// --- Suscripcion a Tickets por Rol ---
+
+export function subscribeTickets(userProfile, callback, onError) {
+  const ticketsRef = collection(db, "tickets");
+  let q;
+
+  if (userProfile.role === "admin") {
+    q = query(ticketsRef, orderBy("createdAt", "desc"));
+  } else if (userProfile.role === "tecnico") {
+    q = query(ticketsRef, where("assignedTechId", "==", userProfile.uid));
+  } else {
+    q = query(ticketsRef, where("clientId", "==", userProfile.uid));
+  }
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      // Ordenar en cliente cuando la query tiene where sin indice compuesto
+      list.sort((a, b) => {
+        const ta = a.createdAt?.toMillis?.() || 0;
+        const tb = b.createdAt?.toMillis?.() || 0;
+        return tb - ta;
+      });
+      callback(list);
+    },
+    (err) => {
+      if (onError) onError(err);
+    }
+  );
+}
+
+// --- Transiciones de Estado y Tiempos ---
+
+export async function assignTechnician(ticket, tech, actor) {
+  const nextStatus = ticket.status === "abierto" ? "asignado" : ticket.status;
+  await updateDoc(doc(db, "tickets", ticket.id), {
+    assignedTechId: tech.uid,
+    assignedTechName: sanitizeText(tech.name, 100),
+    status: nextStatus,
+    updatedAt: serverTimestamp()
+  });
+
+  await addTimelineEntry(ticket.id, {
+    action: "Tecnico asignado",
+    detail: `Asignado a ${tech.name} (${tech.email}).`,
+    actor
+  });
+}
+
+export async function markArrival(ticket, actor) {
+  await updateDoc(doc(db, "tickets", ticket.id), {
+    arrivalTime: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  });
+  await addTimelineEntry(ticket.id, {
+    action: "Arribo registrado",
+    detail: `El tecnico ${actor.name} registro su llegada al sitio.`,
+    actor
+  });
+}
+
+export async function startAttention(ticket, actor) {
+  await updateDoc(doc(db, "tickets", ticket.id), {
+    startTime: ticket.startTime || serverTimestamp(),
+    status: "en_proceso",
+    pendingReason: "",
+    updatedAt: serverTimestamp()
+  });
+  await addTimelineEntry(ticket.id, {
+    action: "Inicio de atencion",
+    detail: `Atencion iniciada por ${actor.name}. Estado: En Proceso.`,
+    actor
+  });
+}
+
+export async function setTicketPending(ticket, reason, actor) {
+  const cleanReason = sanitizeText(reason, 500);
+  if (hasInjectionSignature(cleanReason)) {
+    throw new Error("Motivo rechazado por validacion de seguridad.");
+  }
+  if (cleanReason.length < 3) {
+    throw new Error("Debes indicar el motivo del imprevisto para poner el ticket en pendiente.");
+  }
+
+  await updateDoc(doc(db, "tickets", ticket.id), {
+    status: "pendiente",
+    pendingReason: cleanReason,
+    updatedAt: serverTimestamp()
+  });
+
+  await addTimelineEntry(ticket.id, {
+    action: "Caso en Pendiente",
+    detail: `Motivo: ${cleanReason}`,
+    actor
+  });
+}
+
+export async function resumeAttention(ticket, actor) {
+  await updateDoc(doc(db, "tickets", ticket.id), {
+    status: "en_proceso",
+    updatedAt: serverTimestamp()
+  });
+  await addTimelineEntry(ticket.id, {
+    action: "Atencion reanudada",
+    detail: `El caso paso nuevamente a En Proceso.`,
+    actor
+  });
+}
+
+export async function finishAttention(ticket, actor) {
+  const nowTs = Timestamp.now();
+  await updateDoc(doc(db, "tickets", ticket.id), {
+    endTime: serverTimestamp(),
+    status: "atendido",
+    updatedAt: serverTimestamp()
+  });
+
+  await addTimelineEntry(ticket.id, {
+    action: "Atencion finalizada (Atendido)",
+    detail: `Trabajo finalizado por ${actor.name}. Pendiente de cierre por supervisor/administrador.`,
+    actor
+  });
+
+  // Enviar / encolar correo automatico al cliente
+  const updatedTicket = { ...ticket, status: "atendido", endTime: nowTs };
+  return await triggerClientEmail(updatedTicket, actor);
+}
+
+export async function closeTicket(ticket, note, actor) {
+  if (actor.role !== "admin") {
+    throw new Error("Solo el Administrador o Supervisor puede cerrar un ticket.");
+  }
+  const cleanNote = sanitizeText(note || "Cierre conforme por supervision.", 500);
+  await updateDoc(doc(db, "tickets", ticket.id), {
+    status: "cerrado",
+    closedAt: serverTimestamp(),
+    closedById: actor.uid,
+    closedByName: sanitizeText(actor.name || actor.email, 100),
+    updatedAt: serverTimestamp()
+  });
+
+  await addTimelineEntry(ticket.id, {
+    action: "Ticket cerrado",
+    detail: `Cerrado por ${actor.name}. ${cleanNote}`,
+    actor
+  });
+}
+
+// --- Evidencias: Fotos, RIT y Firma ---
+
+export async function attachTicketPhoto(ticket, stage, asset, actor) {
+  if (!["inicio", "desarrollo", "fin"].includes(stage)) {
+    throw new Error("Etapa de foto invalida.");
+  }
+  const photoItem = {
+    url: asset.url,
+    publicId: asset.publicId || "",
+    uploadedAt: Timestamp.now(),
+    uploadedBy: sanitizeText(actor.name || actor.email, 100)
+  };
+
+  await updateDoc(doc(db, "tickets", ticket.id), {
+    [`photos.${stage}`]: arrayUnion(photoItem),
+    updatedAt: serverTimestamp()
+  });
+
+  const stageLabels = {
+    inicio: "Inicio de trabajos",
+    desarrollo: "Desarrollo de trabajos",
+    fin: "Finalizacion de trabajos"
+  };
+
+  await addTimelineEntry(ticket.id, {
+    action: `Foto cargada (${stageLabels[stage]})`,
+    detail: `Evidencia fotografica agregada en etapa: ${stageLabels[stage]}.`,
+    actor
+  });
+}
+
+export async function attachTicketRit(ticket, asset, actor) {
+  const filename = sanitizeText(asset.originalFilename || "RIT", 120);
+  await updateDoc(doc(db, "tickets", ticket.id), {
+    ritUrl: asset.url,
+    ritFilename: filename,
+    updatedAt: serverTimestamp()
+  });
+
+  await addTimelineEntry(ticket.id, {
+    action: "RIT cargado",
+    detail: `Reporte de Intervencion Tecnica adjuntado (${filename}).`,
+    actor
+  });
+}
+
+export async function attachTicketSignature(ticket, { signatureUrl, signerName, source = "web" }, actor) {
+  const cleanSigner = sanitizeText(signerName || "Cliente", 100);
+  await updateDoc(doc(db, "tickets", ticket.id), {
+    signatureUrl,
+    signerName: cleanSigner,
+    signatureSource: source,
+    signedAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  });
+
+  await addTimelineEntry(ticket.id, {
+    action: "Firma digital registrada",
+    detail: `Firmado por ${cleanSigner} (Origen: ${source === "app_sync" ? "App Movil Externa" : "Portal Web"}).`,
+    actor
+  });
+}
+
+// --- Envio de Correo Automatico ---
+
+async function triggerClientEmail(ticket, actor) {
+  const payload = buildTicketEmailPayload(ticket);
+  if (!payload) return { sent: false, reason: "El ticket no tiene un correo de cliente valido." };
+
+  // 1) Guardar siempre en mail_queue (para Firebase Trigger Email / Cloud Functions)
+  await addDoc(collection(db, "mail_queue"), {
+    to: payload.to,
+    subject: payload.subject,
+    message: {
+      subject: payload.subject,
+      text: payload.text
+    },
+    ticketId: ticket.id,
+    ticketCode: ticket.code,
+    triggeredBy: actor.uid,
+    createdAt: serverTimestamp()
+  });
+
+  // 2) Intentar envio directo con EmailJS si esta configurado
+  try {
+    return await sendEmailViaEmailJS(payload);
+  } catch (err) {
+    console.warn("Fallo EmailJS, pero quedo encolado en mail_queue:", err);
+    return { sent: false, queuedOnly: true, reason: err.message };
+  }
+}
+
+// --- Interfaz de Sincronizacion con App Movil Externa ---
+
+export async function generateAppSyncLink(ticket, actor) {
+  const token = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const expiresAt = Timestamp.fromDate(new Date(Date.now() + 24 * 60 * 60 * 1000));
+
+  await setDoc(doc(db, "app_sync_tokens", token), {
+    ticketId: ticket.id,
+    ticketCode: ticket.code,
+    createdBy: actor.uid,
+    used: false,
+    expiresAt,
+    createdAt: serverTimestamp()
+  });
+
+  const url = new URL(window.location.href);
+  url.search = `?mode=app-sync&ticketId=${encodeURIComponent(ticket.id)}&code=${encodeURIComponent(ticket.code)}&token=${encodeURIComponent(token)}`;
+  return { token, url: url.toString() };
+}
+
+export async function validateAndConsumeAppSyncToken(token, ticketId) {
+  const ref = doc(db, "app_sync_tokens", sanitizeText(token, 100));
+  const snap = await getDoc(ref);
+  if (!snap.exists()) throw new Error("Token de sincronizacion invalido.");
+  const data = snap.data();
+  if (data.ticketId !== ticketId) throw new Error("El token no corresponde a este ticket.");
+  if (data.used) throw new Error("Este token de firma ya fue utilizado.");
+  if (data.expiresAt && data.expiresAt.toDate() < new Date()) {
+    throw new Error("El token de sincronizacion ha expirado.");
+  }
+  await updateDoc(ref, { used: true, usedAt: serverTimestamp() });
+  return data;
+}

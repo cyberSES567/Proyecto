@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self' https://www.gstatic.com https://apis.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://res.cloudinary.com; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://api.cloudinary.com https://api.emailjs.com https://www.google-analytics.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self';" />
+  <title>Sistema de Seguimiento Técnico | Tickets</title>
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <!-- Toast notifications -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <!-- Login View -->
+  <section id="loginView" class="login-wrapper">
+    <div class="login-card">
+      <div class="brand-header">
+        <div class="brand-logo">ST</div>
+        <div>
+          <h1>Seguimiento Técnico</h1>
+          <p class="muted">Portal de Trazabilidad, RIT y Evidencia Digital</p>
+        </div>
+      </div>
+
+      <form id="loginForm" class="stack-form" autocomplete="on">
+        <div class="form-group">
+          <label for="loginEmail">Correo electrónico</label>
+          <input id="loginEmail" type="email" required placeholder="usuario@empresa.com" autocomplete="email" />
+        </div>
+        <div class="form-group">
+          <label for="loginPassword">Contraseña</label>
+          <input id="loginPassword" type="password" required placeholder="••••••••" autocomplete="current-password" />
+        </div>
+        <button type="submit" id="loginBtn" class="btn btn-primary btn-full">Iniciar Sesión</button>
+      </form>
+
+      <div class="security-note">
+        <span>🔒 Conexión cifrada Firebase Auth + Reglas RBAC + Protección Anti-XSS/Inyección</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main App Shell -->
+  <div id="appShell" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand-logo sm">ST</div>
+        <div>
+          <span class="topbar-title">Control Técnico</span>
+          <span class="topbar-sub">Retención mínima 2 años · Nomenclatura correlativa</span>
+        </div>
+      </div>
+
+      <nav class="topbar-nav" id="mainNav">
+        <button type="button" class="nav-btn active" data-view="ticketsView">Tickets</button>
+        <button type="button" class="nav-btn admin-only hidden" data-view="newTicketView">+ Nuevo Ticket</button>
+        <button type="button" class="nav-btn admin-only hidden" data-view="usersView">Usuarios</button>
+        <button type="button" class="nav-btn admin-only hidden" data-view="settingsView">Integraciones</button>
+      </nav>
+
+      <div class="topbar-user">
+        <div class="user-meta">
+          <span id="userNameDisplay" class="user-name">Usuario</span>
+          <span id="userRoleBadge" class="role-badge">rol</span>
+        </div>
+        <button type="button" id="logoutBtn" class="btn btn-ghost btn-sm">Salir</button>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <!-- View: Tickets Dashboard -->
+      <section id="ticketsView" class="view-section">
+        <div class="stats-grid" id="statsGrid"></div>
+
+        <div class="toolbar">
+          <div class="search-box">
+            <input id="searchInput" type="search" placeholder="Buscar por código (ej. SL00001), título o cliente..." />
+          </div>
+          <select id="statusFilter" aria-label="Filtrar por estado">
+            <option value="all">Todos los estados</option>
+            <option value="abierto">Abierto</option>
+            <option value="asignado">Asignado</option>
+            <option value="en_proceso">En Proceso</option>
+            <option value="pendiente">Pendiente</option>
+            <option value="atendido">Atendido</option>
+            <option value="cerrado">Cerrado</option>
+          </select>
+        </div>
+
+        <div class="card">
+          <div class="table-responsive">
+            <table class="tickets-table">
+              <thead>
+                <tr>
+                  <th>Código</th>
+                  <th>Título / Caso</th>
+                  <th>Cliente</th>
+                  <th>Técnico</th>
+                  <th>Estado</th>
+                  <th>Arribo / Atención</th>
+                  <th>Acciones</th>
+                </tr>
+              </thead>
+              <tbody id="ticketsTableBody"></tbody>
+            </table>
+          </div>
+          <div id="emptyTicketsState" class="empty-state hidden">
+            No hay tickets para mostrar con los filtros actuales.
+          </div>
+        </div>
+      </section>
+
+      <!-- View: Create New Ticket (Admin) -->
+      <section id="newTicketView" class="view-section hidden">
+        <div class="card form-card">
+          <h2>Generar Nuevo Ticket Correlativo</h2>
+          <p class="muted">El código correlativo (ej. SL00001) se asigna automáticamente de forma atómica.</p>
+          <form id="createTicketForm" class="stack-form">
+            <div class="grid-2">
+              <div class="form-group">
+                <label for="ticketPrefix">Prefijo de nomenclatura</label>
+                <input id="ticketPrefix" type="text" value="SL" maxlength="4" pattern="[A-Za-z]{2,4}" required />
+              </div>
+              <div class="form-group">
+                <label for="ticketTitle">Título del servicio / incidencia</label>
+                <input id="ticketTitle" type="text" required maxlength="200" placeholder="Ej. Mantenimiento preventivo de tablero" />
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label for="ticketDesc">Descripción detallada</label>
+              <textarea id="ticketDesc" rows="3" maxlength="2000" placeholder="Detalles técnicos, dirección o requerimientos..."></textarea>
+            </div>
+
+            <div class="grid-2">
+              <div class="form-group">
+                <label for="ticketClientSelect">Cliente (solo lectura)</label>
+                <select id="ticketClientSelect" required></select>
+              </div>
+              <div class="form-group">
+                <label for="ticketTechSelect">Asignar a Técnico (opcional)</label>
+                <select id="ticketTechSelect"></select>
+              </div>
+            </div>
+
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary">Crear Ticket</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <!-- View: Users Management (Admin) -->
+      <section id="usersView" class="view-section hidden">
+        <div class="grid-2-asym">
+          <div class="card">
+            <h2>Crear Usuario</h2>
+            <form id="createUserForm" class="stack-form">
+              <div class="form-group">
+                <label for="newUserName">Nombre completo</label>
+                <input id="newUserName" type="text" required maxlength="100" />
+              </div>
+              <div class="form-group">
+                <label for="newUserEmail">Correo electrónico</label>
+                <input id="newUserEmail" type="email" required maxlength="150" />
+              </div>
+              <div class="form-group">
+                <label for="newUserPassword">Contraseña temporal (mín. 6 caracteres)</label>
+                <input id="newUserPassword" type="password" required minlength="6" />
+              </div>
+              <div class="form-group">
+                <label for="newUserRole">Rol de acceso</label>
+                <select id="newUserRole" required>
+                  <option value="tecnico">Técnico (carga tiempos, fotos, RIT, firma)</option>
+                  <option value="cliente">Cliente (solo lectura y trazabilidad)</option>
+                  <option value="admin">Administrador / Supervisor (todos los privilegios)</option>
+                </select>
+              </div>
+              <button type="submit" class="btn btn-primary">Registrar Usuario</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <h2>Usuarios Registrados</h2>
+            <div class="table-responsive">
+              <table class="tickets-table">
+                <thead>
+                  <tr>
+                    <th>Nombre</th>
+                    <th>Correo</th>
+                    <th>Rol</th>
+                    <th>Estado</th>
+                  </tr>
+                </thead>
+                <tbody id="usersTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- View: Integrations Settings (Admin) -->
+      <section id="settingsView" class="view-section hidden">
+        <div class="grid-2">
+          <div class="card">
+            <h2>Cloudinary (Imágenes y RIT)</h2>
+            <p class="muted">Configuración para subida directa unsigned desde el navegador.</p>
+            <form id="cloudinarySettingsForm" class="stack-form">
+              <div class="form-group">
+                <label for="cfgCloudName">Cloud Name</label>
+                <input id="cfgCloudName" type="text" required />
+              </div>
+              <div class="form-group">
+                <label for="cfgUploadPreset">Upload Preset (Unsigned)</label>
+                <input id="cfgUploadPreset" type="text" required />
+              </div>
+              <button type="submit" class="btn btn-primary">Guardar Cloudinary</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <h2>Correo Automático (EmailJS + Cola Firestore)</h2>
+            <p class="muted">Al marcar un ticket como <strong>Atendido</strong>, se encola en Firestore <code>mail_queue</code> y se envía por EmailJS si está configurado.</p>
+            <form id="emailSettingsForm" class="stack-form">
+              <div class="form-group">
+                <label for="cfgEmailService">EmailJS Service ID</label>
+                <input id="cfgEmailService" type="text" placeholder="service_xxxxxxx" />
+              </div>
+              <div class="form-group">
+                <label for="cfgEmailTemplate">EmailJS Template ID</label>
+                <input id="cfgEmailTemplate" type="text" placeholder="template_xxxxxxx" />
+              </div>
+              <div class="form-group">
+                <label for="cfgEmailKey">EmailJS Public Key</label>
+                <input id="cfgEmailKey" type="text" placeholder="xxxxxxxxxxxxxx" />
+              </div>
+              <button type="submit" class="btn btn-primary">Guardar Correo</button>
+            </form>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Ticket Detail Modal -->
+  <div id="ticketModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <div>
+          <span id="modalTicketCode" class="code-pill">SL00001</span>
+          <span id="modalTicketStatus" class="status-badge">abierto</span>
+          <span id="modalRetentionBadge" class="retention-badge">Retención mín. 2 años</span>
+        </div>
+        <button type="button" id="closeModalBtn" class="btn btn-ghost btn-sm">✕ Cerrar</button>
+      </div>
+
+      <div id="modalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- App Sync Mobile Mode View (when ?mode=app-sync is present) -->
+  <section id="appSyncView" class="login-wrapper hidden">
+    <div class="login-card wide">
+      <div class="brand-header">
+        <div class="brand-logo">APP</div>
+        <div>
+          <h1>Sincronización de Firma Técnica</h1>
+          <p id="appSyncSubtitle" class="muted">Cargando información del ticket...</p>
+        </div>
+      </div>
+      <div id="appSyncContent"></div>
+    </div>
+  </section>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
