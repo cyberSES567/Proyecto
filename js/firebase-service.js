@@ -68,23 +68,79 @@ export async function logoutUser() {
 
 export async function getUserProfile(uid, email = "") {
   const userRef = doc(db, "users", uid);
-  const snap = await getDoc(userRef);
-  if (!snap.exists()) {
-    // Auto-inicializar perfil de administrador para la cuenta dueno configurada
-    if (email && email.toLowerCase() === authConfig.ownerEmail.toLowerCase()) {
-      const ownerProfile = {
-        name: "Administrador Principal",
-        email: email.toLowerCase(),
-        role: "admin",
-        active: true,
-        createdAt: serverTimestamp()
-      };
-      await setDoc(userRef, ownerProfile);
-      return { uid, ...ownerProfile };
+  try {
+    const snap = await getDoc(userRef);
+    if (!snap.exists()) {
+      // Auto-inicializar perfil de administrador para la cuenta dueno configurada
+      if (email && email.toLowerCase() === authConfig.ownerEmail.toLowerCase()) {
+        const ownerProfile = {
+          name: "Administrador Principal",
+          email: email.toLowerCase(),
+          role: "admin",
+          active: true,
+          createdAt: serverTimestamp()
+        };
+        await setDoc(userRef, ownerProfile);
+        return { uid, ...ownerProfile };
+      }
+      return null;
     }
-    return null;
+    return { uid: snap.id, ...snap.data() };
+  } catch (err) {
+    // Fallback via Firestore REST API si WebChannel falla en la red/navegador
+    if (auth.currentUser) {
+      try {
+        const token = await auth.currentUser.getIdToken();
+        const restUrl = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/(default)/documents/users/${encodeURIComponent(uid)}`;
+        const res = await fetch(restUrl, {
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const f = data.fields || {};
+          return {
+            uid,
+            name: f.name?.stringValue || "Usuario",
+            email: f.email?.stringValue || email,
+            role: f.role?.stringValue || "cliente",
+            active: f.active?.booleanValue !== false
+          };
+        }
+        if (res.status === 404 && email && email.toLowerCase() === authConfig.ownerEmail.toLowerCase()) {
+          const createRes = await fetch(restUrl, {
+            method: "PATCH",
+            headers: {
+              Authorization: `Bearer ${token}`,
+              "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+              fields: {
+                name: { stringValue: "Administrador Principal" },
+                email: { stringValue: email.toLowerCase() },
+                role: { stringValue: "admin" },
+                active: { booleanValue: true }
+              }
+            })
+          });
+          if (createRes.ok) {
+            return {
+              uid,
+              name: "Administrador Principal",
+              email: email.toLowerCase(),
+              role: "admin",
+              active: true
+            };
+          }
+          console.error("Firestore REST create error:", createRes.status, await createRes.text());
+        } else {
+          console.error("Firestore REST error:", res.status, await res.text());
+        }
+      } catch (restErr) {
+        console.error("Firestore REST fallback error:", restErr);
+      }
+    }
+    throw err;
   }
-  return { uid: snap.id, ...snap.data() };
 }
 
 export function observeAuth(callback) {
