@@ -37,17 +37,9 @@ Aplicación web conectada a **Firebase** (Auth + Firestore) y **Cloudinary** par
 ### 1. Configurar Firebase Console
 1. En **Authentication → Sign-in method**, habilita **Correo electrónico/contraseña**.
 2. En **Firestore Database**, crea la base de datos y publica las reglas del archivo `firestore.rules`.
-3. Crea el primer usuario **Administrador**:
-   - En **Authentication → Users**, agrega un usuario (ej. `admin@tuempresa.com`) y copia su **UID**.
-   - En **Firestore Database**, crea la colección `users` y un documento con ID = `<UID>` y campos:
-     ```json
-     {
-       "name": "Administrador Principal",
-       "email": "admin@tuempresa.com",
-       "role": "admin",
-       "active": true
-     }
-     ```
+3. Crea el primer usuario **Administrador** (`adminnegocio1923@gmail.com`):
+   - En **Authentication → Users**, agrega el usuario `adminnegocio1923@gmail.com` con su contraseña.
+   - Al iniciar sesión por primera vez en la web con `adminnegocio1923@gmail.com`, el sistema creará automáticamente su perfil `admin` en Firestore (`users/{uid}`).
 4. A partir de ahí, inicia sesión en la web y crea los usuarios **Técnico** y **Cliente** desde la pestaña **Usuarios**.
 
 ### 2. Configurar Cloudinary (Subida Unsigned)

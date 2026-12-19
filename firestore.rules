@@ -18,8 +18,12 @@ service cloud.firestore {
         && getUserData().active == true;
     }
 
+    function isOwnerEmail() {
+      return isSignedIn() && request.auth.token.email == 'adminnegocio1923@gmail.com';
+    }
+
     function isAdmin() {
-      return hasRole('admin');
+      return hasRole('admin') || isOwnerEmail();
     }
 
     function isTech() {

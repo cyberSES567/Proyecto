@@ -33,6 +33,10 @@ export const ticketConfig = {
   retentionDays: 730 // Minimo 2 anos de almacenamiento garantizado
 };
 
+export const authConfig = {
+  ownerEmail: "adminnegocio1923@gmail.com"
+};
+
 export const STATUS_FLOW = {
   abierto: { label: "Abierto", color: "status-open", order: 1 },
   asignado: { label: "Asignado", color: "status-assigned", order: 2 },

@@ -26,7 +26,7 @@ import {
   arrayUnion
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 
-import { firebaseConfig, ticketConfig } from "./config.js";
+import { firebaseConfig, ticketConfig, authConfig } from "./config.js";
 import { sanitizeText, hasInjectionSignature, isValidEmail } from "./security.js";
 import { buildTicketEmailPayload, sendEmailViaEmailJS } from "./email-service.js";
 
@@ -51,7 +51,7 @@ export async function loginUser(email, password) {
     throw new Error("Correo electronico invalido.");
   }
   const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
-  const profile = await getUserProfile(cred.user.uid);
+  const profile = await getUserProfile(cred.user.uid, cred.user.email);
   if (!profile || profile.active === false) {
     await signOut(auth);
     throw new Error("Tu cuenta no tiene un perfil activo asignado. Contacta al administrador.");
@@ -63,9 +63,24 @@ export async function logoutUser() {
   await signOut(auth);
 }
 
-export async function getUserProfile(uid) {
-  const snap = await getDoc(doc(db, "users", uid));
-  if (!snap.exists()) return null;
+export async function getUserProfile(uid, email = "") {
+  const userRef = doc(db, "users", uid);
+  const snap = await getDoc(userRef);
+  if (!snap.exists()) {
+    // Auto-inicializar perfil de administrador para la cuenta dueno configurada
+    if (email && email.toLowerCase() === authConfig.ownerEmail.toLowerCase()) {
+      const ownerProfile = {
+        name: "Administrador Principal",
+        email: email.toLowerCase(),
+        role: "admin",
+        active: true,
+        createdAt: serverTimestamp()
+      };
+      await setDoc(userRef, ownerProfile);
+      return { uid, ...ownerProfile };
+    }
+    return null;
+  }
   return { uid: snap.id, ...snap.data() };
 }
 
@@ -76,7 +91,7 @@ export function observeAuth(callback) {
       return;
     }
     try {
-      const profile = await getUserProfile(user.uid);
+      const profile = await getUserProfile(user.uid, user.email || "");
       callback(profile);
     } catch (err) {
       console.error("Error cargando perfil:", err);
