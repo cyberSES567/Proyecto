@@ -101,6 +101,152 @@ export function validateUploadFile(file, kind = "image") {
 }
 
 /**
+ * Verifica los magic bytes reales del archivo para evitar extensiones/MIME falsificados.
+ */
+export async function validateFileMagicBytes(file, kind = "image") {
+  if (!file || typeof file.slice !== "function") return true;
+  const headerBuf = await file.slice(0, 12).arrayBuffer();
+  const bytes = new Uint8Array(headerBuf);
+  if (bytes.length < 4) {
+    throw new Error("El archivo esta vacio o danado.");
+  }
+
+  const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  const isPng = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+  const isWebp =
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50;
+  const isPdf = bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46;
+
+  const valid = kind === "rit" ? isPdf || isJpeg || isPng || isWebp : isJpeg || isPng || isWebp;
+  if (!valid) {
+    throw new Error("La firma binaria del archivo no coincide con un formato permitido.");
+  }
+  return true;
+}
+
+/**
+ * Valida coordenadas geograficas GPS.
+ */
+export function isValidCoordinates(loc) {
+  if (!loc || typeof loc !== "object") return false;
+  const lat = Number(loc.lat);
+  const lng = Number(loc.lng);
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180
+  );
+}
+
+/**
+ * Obtiene la ubicacion GPS actual del dispositivo del tecnico.
+ */
+export function getCurrentLocation(timeoutMs = 12000) {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) {
+      reject(new Error("Tu navegador no soporta geolocalizacion GPS."));
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const loc = {
+          lat: Number(pos.coords.latitude.toFixed(6)),
+          lng: Number(pos.coords.longitude.toFixed(6)),
+          accuracy: Math.round(pos.coords.accuracy || 0)
+        };
+        if (!isValidCoordinates(loc)) {
+          reject(new Error("Coordenadas GPS invalidas."));
+          return;
+        }
+        resolve(loc);
+      },
+      (err) => {
+        if (err.code === 1) {
+          reject(new Error("Permiso de ubicacion denegado. Debes permitir el acceso al GPS para continuar."));
+        } else if (err.code === 3) {
+          reject(new Error("Tiempo agotado al obtener la ubicacion GPS. Intenta nuevamente."));
+        } else {
+          reject(new Error("No se pudo obtener la ubicacion GPS del dispositivo."));
+        }
+      },
+      { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 30000 }
+    );
+  });
+}
+
+// --- Proteccion contra fuerza bruta en login (Rate Limiting en cliente) ---
+const LOGIN_RL_KEY = "tickets_login_rl";
+const MAX_LOGIN_ATTEMPTS = 5;
+const LOCKOUT_MS = 60 * 1000;
+
+export function checkLoginRateLimit() {
+  try {
+    const raw = sessionStorage.getItem(LOGIN_RL_KEY);
+    if (!raw) return;
+    const data = JSON.parse(raw);
+    if (data.lockedUntil && Date.now() < data.lockedUntil) {
+      const secs = Math.ceil((data.lockedUntil - Date.now()) / 1000);
+      throw new Error(`Demasiados intentos fallidos. Espera ${secs}s antes de reintentar.`);
+    }
+  } catch (err) {
+    if (err.message.includes("Demasiados intentos")) throw err;
+  }
+}
+
+export function recordLoginFailure() {
+  try {
+    const raw = sessionStorage.getItem(LOGIN_RL_KEY);
+    const prev = raw ? JSON.parse(raw) : { count: 0, lockedUntil: 0 };
+    const nextCount = (Date.now() < prev.lockedUntil ? 0 : prev.count) + 1;
+    const lockedUntil = nextCount >= MAX_LOGIN_ATTEMPTS ? Date.now() + LOCKOUT_MS : 0;
+    sessionStorage.setItem(LOGIN_RL_KEY, JSON.stringify({ count: nextCount, lockedUntil }));
+  } catch {
+    // Ignorar errores de sessionStorage
+  }
+}
+
+export function resetLoginFailures() {
+  try {
+    sessionStorage.removeItem(LOGIN_RL_KEY);
+  } catch {
+    // Ignorar
+  }
+}
+
+/**
+ * Cierre de sesion automatico por inactividad (por defecto 30 minutos).
+ */
+export function startInactivityWatcher(onTimeout, timeoutMs = 30 * 60 * 1000) {
+  let timer = null;
+  const events = ["mousedown", "keydown", "touchstart", "scroll"];
+
+  const reset = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      onTimeout();
+    }, timeoutMs);
+  };
+
+  events.forEach((ev) => window.addEventListener(ev, reset, { passive: true }));
+  reset();
+
+  return () => {
+    if (timer) clearTimeout(timer);
+    events.forEach((ev) => window.removeEventListener(ev, reset));
+  };
+}
+
+/**
  * Constructor seguro de elementos DOM (evita innerHTML y previene XSS).
  */
 export function el(tag, attrs = {}, children = []) {

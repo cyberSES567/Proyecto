@@ -1,5 +1,5 @@
 import { cloudinaryConfig } from "./config.js";
-import { validateUploadFile, isSafeAssetUrl } from "./security.js";
+import { validateUploadFile, validateFileMagicBytes, isSafeAssetUrl } from "./security.js";
 
 const STORAGE_KEY = "tickets_cloudinary_override";
 
@@ -40,6 +40,7 @@ export function saveCloudinarySettings({ cloudName, uploadPreset }) {
  */
 export async function uploadToCloudinary(fileOrBlob, { kind = "image", ticketCode = "general", stage = "general" } = {}) {
   validateUploadFile(fileOrBlob, kind);
+  await validateFileMagicBytes(fileOrBlob, kind);
 
   const { cloudName, uploadPreset, folder } = getCloudinarySettings();
   if (!cloudName || !uploadPreset) {

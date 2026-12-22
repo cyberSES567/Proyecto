@@ -27,7 +27,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 
 import { firebaseConfig, ticketConfig, authConfig } from "./config.js";
-import { sanitizeText, hasInjectionSignature, isValidEmail } from "./security.js";
+import { sanitizeText, hasInjectionSignature, isValidEmail, isValidCoordinates } from "./security.js";
 import { buildTicketEmailPayload, sendEmailViaEmailJS } from "./email-service.js";
 
 const app = initializeApp(firebaseConfig);
@@ -277,7 +277,10 @@ export async function createTicket({ title, description, clientId, clientName, c
       assignedTechId: assignedTechId || "",
       assignedTechName: sanitizeText(assignedTechName || "", 100),
       arrivalTime: null,
+      arrivalLocation: null,
       startTime: null,
+      lateStartReason: "",
+      lateStartMinutes: 0,
       endTime: null,
       closedAt: null,
       closedById: "",
@@ -361,28 +364,64 @@ export async function assignTechnician(ticket, tech, actor) {
   });
 }
 
-export async function markArrival(ticket, actor) {
-  await updateDoc(doc(db, "tickets", ticket.id), {
+export async function markArrival(ticket, actor, location = null) {
+  const payload = {
     arrivalTime: serverTimestamp(),
     updatedAt: serverTimestamp()
-  });
+  };
+  let locText = "";
+  if (location && isValidCoordinates(location)) {
+    payload.arrivalLocation = {
+      lat: Number(location.lat),
+      lng: Number(location.lng),
+      accuracy: Number(location.accuracy || 0)
+    };
+    locText = ` (GPS: ${payload.arrivalLocation.lat}, ${payload.arrivalLocation.lng})`;
+  }
+  await updateDoc(doc(db, "tickets", ticket.id), payload);
   await addTimelineEntry(ticket.id, {
     action: "Arribo registrado",
-    detail: `El tecnico ${actor.name} registro su llegada al sitio.`,
+    detail: `El tecnico ${actor.name} registro su llegada al sitio${locText}.`,
     actor
   });
 }
 
-export async function startAttention(ticket, actor) {
-  await updateDoc(doc(db, "tickets", ticket.id), {
+export async function startAttention(ticket, actor, lateReason = "") {
+  if (!ticket.arrivalTime) {
+    throw new Error("Primero debes registrar el tiempo de arribo antes de iniciar la atencion.");
+  }
+
+  const arrivalMs = typeof ticket.arrivalTime.toMillis === "function"
+    ? ticket.arrivalTime.toMillis()
+    : new Date(ticket.arrivalTime).getTime();
+  const diffMinutes = Math.floor((Date.now() - arrivalMs) / 60000);
+
+  const cleanLateReason = sanitizeText(lateReason, 500);
+  if (hasInjectionSignature(cleanLateReason)) {
+    throw new Error("Motivo de inicio tardio rechazado por validacion de seguridad.");
+  }
+  if (diffMinutes >= 60 && cleanLateReason.length < 5) {
+    throw new Error("Han pasado 60 minutos o mas desde el arribo. Debes indicar el motivo del inicio tardio (minimo 5 caracteres).");
+  }
+
+  const payload = {
     startTime: ticket.startTime || serverTimestamp(),
     status: "en_proceso",
     pendingReason: "",
     updatedAt: serverTimestamp()
-  });
+  };
+
+  if (diffMinutes >= 60) {
+    payload.lateStartReason = cleanLateReason;
+    payload.lateStartMinutes = diffMinutes;
+  }
+
+  await updateDoc(doc(db, "tickets", ticket.id), payload);
   await addTimelineEntry(ticket.id, {
-    action: "Inicio de atencion",
-    detail: `Atencion iniciada por ${actor.name}. Estado: En Proceso.`,
+    action: diffMinutes >= 60 ? "Inicio de atencion (tardio +60 min)" : "Inicio de atencion",
+    detail: diffMinutes >= 60
+      ? `Atencion iniciada por ${actor.name} tras ${diffMinutes} min del arribo. Motivo: ${cleanLateReason}`
+      : `Atencion iniciada por ${actor.name}. Estado: En Proceso.`,
     actor
   });
 }
@@ -462,15 +501,26 @@ export async function closeTicket(ticket, note, actor) {
 
 // --- Evidencias: Fotos, RIT y Firma ---
 
-export async function attachTicketPhoto(ticket, stage, asset, actor) {
+export async function attachTicketPhoto(ticket, stage, asset, actor, location = null) {
   if (!["inicio", "desarrollo", "fin"].includes(stage)) {
     throw new Error("Etapa de foto invalida.");
   }
+  if (!location || !isValidCoordinates(location)) {
+    throw new Error("Se requiere la ubicacion GPS valida del tecnico para adjuntar la foto.");
+  }
+
+  const cleanLoc = {
+    lat: Number(location.lat),
+    lng: Number(location.lng),
+    accuracy: Number(location.accuracy || 0)
+  };
+
   const photoItem = {
     url: asset.url,
     publicId: asset.publicId || "",
     uploadedAt: Timestamp.now(),
-    uploadedBy: sanitizeText(actor.name || actor.email, 100)
+    uploadedBy: sanitizeText(actor.name || actor.email, 100),
+    location: cleanLoc
   };
 
   await updateDoc(doc(db, "tickets", ticket.id), {
@@ -486,7 +536,7 @@ export async function attachTicketPhoto(ticket, stage, asset, actor) {
 
   await addTimelineEntry(ticket.id, {
     action: `Foto cargada (${stageLabels[stage]})`,
-    detail: `Evidencia fotografica agregada en etapa: ${stageLabels[stage]}.`,
+    detail: `Evidencia fotografica agregada en etapa: ${stageLabels[stage]} (GPS: ${cleanLoc.lat}, ${cleanLoc.lng}).`,
     actor
   });
 }

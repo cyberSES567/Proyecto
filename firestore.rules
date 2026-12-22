@@ -96,10 +96,17 @@ service cloud.firestore {
         && resource.data.assignedTechId == request.auth.uid
         && request.resource.data.assignedTechId == resource.data.assignedTechId
         && request.resource.data.clientId == resource.data.clientId
+        && request.resource.data.openedById == resource.data.openedById
+        && request.resource.data.closedById == resource.data.closedById
+        && request.resource.data.closedAt == resource.data.closedAt
         && request.resource.data.code == resource.data.code
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.retentionUntil == resource.data.retentionUntil
         && request.resource.data.status in ['asignado', 'en_proceso', 'pendiente', 'atendido']
+        && (
+          request.resource.data.status != 'en_proceso'
+          || request.resource.data.arrivalTime != null
+        )
         && (
           request.resource.data.status != 'pendiente'
           || validString(request.resource.data.pendingReason, 3, 500)
@@ -138,9 +145,22 @@ service cloud.firestore {
 
     // --- App Sync Tokens (for external mobile app signature upload) ---
     match /app_sync_tokens/{tokenId} {
-      allow read: if isAdmin() || isTech();
-      allow create: if isAdmin() || isTech();
-      allow update: if isAdmin() || isTech();
+      allow read: if isAdmin()
+        || (isTech() && resource.data.createdBy == request.auth.uid);
+      allow create: if (
+        isAdmin()
+        || (isTech() && get(/databases/$(database)/documents/tickets/$(request.resource.data.ticketId)).data.assignedTechId == request.auth.uid)
+      )
+      && request.resource.data.createdBy == request.auth.uid
+      && request.resource.data.used == false
+      && request.resource.data.expiresAt is timestamp;
+      allow update: if (
+        isAdmin()
+        || (isTech() && resource.data.createdBy == request.auth.uid)
+      )
+      && resource.data.used == false
+      && request.resource.data.used == true
+      && request.resource.data.ticketId == resource.data.ticketId;
       allow delete: if isAdmin();
     }
   }

@@ -1,5 +1,16 @@
 import { STATUS_FLOW } from "./config.js";
-import { el, formatDateTime, sanitizeText, isSafeAssetUrl } from "./security.js";
+import {
+  el,
+  formatDateTime,
+  sanitizeText,
+  isSafeAssetUrl,
+  getCurrentLocation,
+  isValidCoordinates,
+  checkLoginRateLimit,
+  recordLoginFailure,
+  resetLoginFailures,
+  startInactivityWatcher
+} from "./security.js";
 import {
   getCloudinarySettings,
   saveCloudinarySettings,
@@ -40,7 +51,8 @@ const state = {
   users: [],
   selectedTicketId: null,
   unsubTickets: null,
-  unsubTimeline: null
+  unsubTimeline: null,
+  stopInactivity: null
 };
 
 // --- Elementos DOM ---
@@ -80,11 +92,16 @@ loginForm.addEventListener("submit", async (e) => {
   const btn = document.getElementById("loginBtn");
   btn.disabled = true;
   try {
+    checkLoginRateLimit();
     const email = document.getElementById("loginEmail").value;
     const pass = document.getElementById("loginPassword").value;
     await loginUser(email, pass);
+    resetLoginFailures();
     showToast("Sesión iniciada correctamente.", "success");
   } catch (err) {
+    if (!err.message.includes("Demasiados intentos")) {
+      recordLoginFailure();
+    }
     showToast(err.message || "Error al iniciar sesión.", "error");
   } finally {
     btn.disabled = false;
@@ -94,6 +111,7 @@ loginForm.addEventListener("submit", async (e) => {
 logoutBtn.addEventListener("click", async () => {
   if (state.unsubTickets) state.unsubTickets();
   if (state.unsubTimeline) state.unsubTimeline();
+  if (state.stopInactivity) state.stopInactivity();
   await logoutUser();
 });
 
@@ -109,10 +127,20 @@ observeAuth(async (profile) => {
   }
 
   if (!profile) {
+    if (state.stopInactivity) {
+      state.stopInactivity();
+      state.stopInactivity = null;
+    }
     appShell.classList.add("hidden");
     loginView.classList.remove("hidden");
     return;
   }
+
+  if (state.stopInactivity) state.stopInactivity();
+  state.stopInactivity = startInactivityWatcher(async () => {
+    showToast("Sesión cerrada por inactividad (30 min).", "error");
+    await logoutUser();
+  }, 30 * 60 * 1000);
 
   loginView.classList.add("hidden");
   appShell.classList.remove("hidden");
@@ -287,6 +315,20 @@ function renderTicketModal(ticket) {
         timeBox("Cliente", `${ticket.clientName || "—"} (${ticket.clientEmail || ""})`),
         timeBox("Técnico asignado", ticket.assignedTechName || "Sin asignar"),
         timeBox("Tiempo de arribo", formatDateTime(ticket.arrivalTime)),
+        ...(ticket.arrivalLocation && isValidCoordinates(ticket.arrivalLocation)
+          ? [
+              el("div", { className: "time-box" }, [
+                el("div", { className: "label", text: "Ubicación de arribo" }),
+                el("a", {
+                  className: "gps-link",
+                  href: `https://www.google.com/maps?q=${ticket.arrivalLocation.lat},${ticket.arrivalLocation.lng}`,
+                  target: "_blank",
+                  rel: "noopener noreferrer",
+                  text: `📍 ${ticket.arrivalLocation.lat}, ${ticket.arrivalLocation.lng}`
+                })
+              ])
+            ]
+          : []),
         timeBox("Inicio de atención", formatDateTime(ticket.startTime)),
         timeBox("Fin de atención", formatDateTime(ticket.endTime)),
         timeBox("Cerrado por", ticket.closedByName ? `${ticket.closedByName} (${formatDateTime(ticket.closedAt)})` : "Pendiente de cierre")
@@ -304,6 +346,18 @@ function renderTicketModal(ticket) {
     );
   }
 
+  // Motivo de inicio tardio (+60 min desde arribo)
+  if (ticket.lateStartReason) {
+    modalBody.appendChild(
+      el("div", { className: "late-banner" }, [
+        el("strong", {
+          text: `Inicio de atención tardío (+${ticket.lateStartMinutes || 60} min desde arribo) — Motivo: `
+        }),
+        el("span", { text: ticket.lateStartReason })
+      ])
+    );
+  }
+
   // 2. Acciones de flujo (Tecnico y Admin)
   if ((canEditTech || isAdmin) && !isClosed) {
     const actionsSection = el("div", { className: "detail-section" }, [
@@ -313,10 +367,46 @@ function renderTicketModal(ticket) {
 
     if (canEditTech) {
       if (!ticket.arrivalTime) {
-        bar.appendChild(actionBtn("📍 Registrar Arribo", "btn-outline", () => markArrival(ticket, state.user)));
-      }
-      if (ticket.status === "abierto" || ticket.status === "asignado") {
-        bar.appendChild(actionBtn("▶ Iniciar Atención", "btn-primary", () => startAttention(ticket, state.user)));
+        bar.appendChild(
+          actionBtn("📍 Registrar Arribo", "btn-primary", async () => {
+            showToast("Obteniendo ubicación GPS de arribo...");
+            let loc = null;
+            try {
+              loc = await getCurrentLocation();
+            } catch (geoErr) {
+              showToast(geoErr.message, "error");
+              return;
+            }
+            await markArrival(ticket, state.user, loc);
+            showToast("Arribo y ubicación registrados.", "success");
+          })
+        );
+        bar.appendChild(
+          el("span", {
+            className: "muted",
+            text: "Primero debes registrar el tiempo de arribo para habilitar el inicio de atención."
+          })
+        );
+      } else if (ticket.status === "abierto" || ticket.status === "asignado") {
+        bar.appendChild(
+          actionBtn("▶ Iniciar Atención", "btn-primary", async () => {
+            const arrivalMs =
+              typeof ticket.arrivalTime.toMillis === "function"
+                ? ticket.arrivalTime.toMillis()
+                : new Date(ticket.arrivalTime).getTime();
+            const diffMin = Math.floor((Date.now() - arrivalMs) / 60000);
+            let lateReason = "";
+            if (diffMin >= 60) {
+              const input = window.prompt(
+                `Han transcurrido ${diffMin} minutos desde el arribo (+60 min). Indique el motivo del inicio tardío:`
+              );
+              if (input === null) return;
+              lateReason = input;
+            }
+            await startAttention(ticket, state.user, lateReason);
+            showToast("Atención iniciada.", "success");
+          })
+        );
       }
       if (ticket.status === "en_proceso") {
         bar.appendChild(
@@ -396,14 +486,16 @@ function renderTicketModal(ticket) {
         const file = fileInput.files[0];
         if (!file) return;
         try {
+          showToast("Obteniendo ubicación GPS del técnico...");
+          const location = await getCurrentLocation();
           showToast("Subiendo foto a Cloudinary...");
           const asset = await uploadToCloudinary(file, {
             kind: "image",
             ticketCode: ticket.code,
             stage: stg.key
           });
-          await attachTicketPhoto(ticket, stg.key, asset, state.user);
-          showToast("Foto cargada correctamente.", "success");
+          await attachTicketPhoto(ticket, stg.key, asset, state.user, location);
+          showToast("Foto y ubicación GPS cargadas correctamente.", "success");
         } catch (err) {
           showToast(err.message, "error");
         } finally {
@@ -419,14 +511,29 @@ function renderTicketModal(ticket) {
     } else {
       for (const item of list) {
         if (!isSafeAssetUrl(item.url)) continue;
-        const img = el("img", {
-          className: "photo-thumb",
-          src: item.url,
-          alt: stg.label,
-          title: `Subida por ${item.uploadedBy || ""}`,
-          onClick: () => window.open(item.url, "_blank", "noopener,noreferrer")
-        });
-        thumbs.appendChild(img);
+        const cardChildren = [
+          el("img", {
+            className: "photo-thumb",
+            src: item.url,
+            alt: stg.label,
+            title: `Subida por ${item.uploadedBy || ""}`,
+            onClick: () => window.open(item.url, "_blank", "noopener,noreferrer")
+          })
+        ];
+        if (item.location && isValidCoordinates(item.location)) {
+          cardChildren.push(
+            el("a", {
+              className: "gps-link",
+              href: `https://www.google.com/maps?q=${item.location.lat},${item.location.lng}`,
+              target: "_blank",
+              rel: "noopener noreferrer",
+              text: `📍 ${item.location.lat}, ${item.location.lng}`
+            })
+          );
+        } else {
+          cardChildren.push(el("span", { className: "gps-missing", text: "Sin GPS" }));
+        }
+        thumbs.appendChild(el("div", { className: "photo-card" }, cardChildren));
       }
     }
     stageCard.appendChild(thumbs);
