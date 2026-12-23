@@ -25,6 +25,9 @@ import {
   listUsersByRole,
   adminCreateUser,
   adminUpdateUserRole,
+  adminDeleteUser,
+  adminDeleteTicket,
+  changeOwnPassword,
   createTicket,
   subscribeTickets,
   subscribeTimeline,
@@ -159,7 +162,14 @@ observeAuth(async (profile) => {
       state.tickets = tickets;
       renderStats();
       renderTicketsTable();
-      if (state.selectedTicketId) {
+      // Restaurar modal abierto tras recarga movil (por ejemplo al volver de la camara nativa)
+      if (!state.selectedTicketId) {
+        const savedId = sessionStorage.getItem("tickets_open_modal_id");
+        if (savedId) {
+          const found = tickets.find((t) => t.id === savedId);
+          if (found) openTicketModal(found);
+        }
+      } else {
         const current = tickets.find((t) => t.id === state.selectedTicketId);
         if (current) renderTicketModal(current);
       }
@@ -237,34 +247,56 @@ function renderTicketsTable() {
   ticketsTableBody.replaceChildren();
   emptyTicketsState.classList.toggle("hidden", filtered.length > 0);
 
+  const isAdmin = state.user?.role === "admin";
   for (const ticket of filtered) {
     const st = STATUS_FLOW[ticket.status] || { label: ticket.status, color: "status-open" };
-    const row = el("tr", {}, [
-      el("td", {}, el("span", { className: "code-pill", text: ticket.code })),
-      el("td", {}, [
-        el("div", { style: "font-weight:600;", text: ticket.title }),
-        el("div", { className: "muted", text: `Abierto por: ${ticket.openedByName || "—"}` })
-      ]),
-      el("td", { text: ticket.clientName || "—" }),
-      el("td", { text: ticket.assignedTechName || "Sin asignar" }),
-      el("td", {}, el("span", { className: `status-badge ${st.color}`, text: st.label })),
-      el("td", {}, [
-        el("div", { className: "muted", text: `Arribo: ${formatDateTime(ticket.arrivalTime)}` }),
-        el("div", { className: "muted", text: `Fin: ${formatDateTime(ticket.endTime)}` })
-      ]),
+    const actionBtns = [
       el(
-        "td",
-        {},
+        "button",
+        {
+          type: "button",
+          className: "btn btn-outline btn-sm",
+          onClick: () => openTicketModal(ticket)
+        },
+        "Ver / Gestionar"
+      )
+    ];
+    if (isAdmin) {
+      actionBtns.push(
         el(
           "button",
           {
             type: "button",
-            className: "btn btn-outline btn-sm",
-            onClick: () => openTicketModal(ticket)
+            className: "btn btn-danger btn-sm",
+            onClick: () =>
+              requestSecureDelete(
+                `¿Estás seguro que quieres eliminar el ticket ${ticket.code} ("${ticket.title}")?`,
+                async (adminPass) => {
+                  await adminDeleteTicket(ticket, adminPass, state.user);
+                  if (state.selectedTicketId === ticket.id) closeTicketModal();
+                  showToast(`Ticket ${ticket.code} eliminado.`, "success");
+                }
+              )
           },
-          "Ver / Gestionar"
+          "🗑 Eliminar"
         )
-      )
+      );
+    }
+
+    const row = el("tr", {}, [
+      el("td", { "data-label": "Código" }, el("span", { className: "code-pill", text: ticket.code })),
+      el("td", { "data-label": "Título / Caso" }, [
+        el("div", { style: "font-weight:600;", text: ticket.title }),
+        el("div", { className: "muted", text: `Abierto por: ${ticket.openedByName || "—"}` })
+      ]),
+      el("td", { "data-label": "Cliente", text: ticket.clientName || "—" }),
+      el("td", { "data-label": "Técnico", text: ticket.assignedTechName || "Sin asignar" }),
+      el("td", { "data-label": "Estado" }, el("span", { className: `status-badge ${st.color}`, text: st.label })),
+      el("td", { "data-label": "Arribo / Fin" }, [
+        el("div", { className: "muted", text: `Arribo: ${formatDateTime(ticket.arrivalTime)}` }),
+        el("div", { className: "muted", text: `Fin: ${formatDateTime(ticket.endTime)}` })
+      ]),
+      el("td", { "data-label": "Acciones" }, el("div", { className: "action-bar" }, actionBtns))
     ]);
     ticketsTableBody.appendChild(row);
   }
@@ -278,6 +310,7 @@ ticketModal.addEventListener("click", (e) => {
 
 function closeTicketModal() {
   state.selectedTicketId = null;
+  sessionStorage.removeItem("tickets_open_modal_id");
   if (state.unsubTimeline) {
     state.unsubTimeline();
     state.unsubTimeline = null;
@@ -287,6 +320,7 @@ function closeTicketModal() {
 
 function openTicketModal(ticket) {
   state.selectedTicketId = ticket.id;
+  sessionStorage.setItem("tickets_open_modal_id", ticket.id);
   renderTicketModal(ticket);
   ticketModal.classList.remove("hidden");
 }
@@ -465,6 +499,31 @@ function renderTicketModal(ticket) {
     modalBody.appendChild(actionsSection);
   }
 
+  if (isAdmin) {
+    modalBody.appendChild(
+      el("div", { className: "detail-section", style: "display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;" }, [
+        el("span", { className: "muted", text: "Zona de Administración: eliminación definitiva con clave de seguridad." }),
+        el(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-danger btn-sm",
+            onClick: () =>
+              requestSecureDelete(
+                `¿Estás seguro que quieres eliminar el ticket ${ticket.code} ("${ticket.title}")?`,
+                async (adminPass) => {
+                  await adminDeleteTicket(ticket, adminPass, state.user);
+                  closeTicketModal();
+                  showToast(`Ticket ${ticket.code} eliminado.`, "success");
+                }
+              )
+          },
+          "🗑 Eliminar Registro"
+        )
+      ])
+    );
+  }
+
   // 3. Evidencia Fotografica (Inicio, Desarrollo, Fin)
   const photosSection = el("div", { className: "detail-section" }, [
     el("h3", { text: "Evidencia Fotográfica del Trabajo" })
@@ -481,9 +540,7 @@ function renderTicketModal(ticket) {
     const list = (ticket.photos && ticket.photos[stg.key]) || [];
 
     if (canEditTech && !isClosed) {
-      const fileInput = el("input", { type: "file", accept: "image/jpeg,image/png,image/webp" });
-      fileInput.addEventListener("change", async () => {
-        const file = fileInput.files[0];
+      const handleStageFileUpload = async (file) => {
         if (!file) return;
         try {
           showToast("Obteniendo ubicación GPS del técnico...");
@@ -498,11 +555,55 @@ function renderTicketModal(ticket) {
           showToast("Foto y ubicación GPS cargadas correctamente.", "success");
         } catch (err) {
           showToast(err.message, "error");
-        } finally {
-          fileInput.value = "";
         }
+      };
+
+      const fileInput = el("input", {
+        type: "file",
+        accept: "image/jpeg,image/png,image/webp",
+        className: "hidden"
       });
+      fileInput.addEventListener("change", async () => {
+        const file = fileInput.files[0];
+        fileInput.value = "";
+        await handleStageFileUpload(file);
+      });
+
+      const nativeCamInput = el("input", {
+        type: "file",
+        accept: "image/*",
+        capture: "environment",
+        className: "hidden"
+      });
+      nativeCamInput.addEventListener("change", async () => {
+        const file = nativeCamInput.files[0];
+        nativeCamInput.value = "";
+        await handleStageFileUpload(file);
+      });
+
+      const camBtn = el(
+        "button",
+        {
+          type: "button",
+          className: "btn btn-primary btn-sm",
+          onClick: () => openInAppCamera(stg.label, handleStageFileUpload, () => nativeCamInput.click())
+        },
+        "📷 Cámara"
+      );
+
+      const uploadBtn = el(
+        "button",
+        {
+          type: "button",
+          className: "btn btn-outline btn-sm",
+          onClick: () => fileInput.click()
+        },
+        "📁 Archivo"
+      );
+
+      stageCard.appendChild(el("div", { className: "action-bar" }, [camBtn, uploadBtn]));
       stageCard.appendChild(fileInput);
+      stageCard.appendChild(nativeCamInput);
     }
 
     const thumbs = el("div", { className: "photo-thumbs" });
@@ -892,12 +993,35 @@ async function refreshUsersAndDropdowns() {
       u.active === false ? "Activar" : "Desactivar"
     );
 
+    const userActions = [toggleBtn];
+    if (u.uid !== state.user?.uid) {
+      userActions.push(
+        el(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-danger btn-sm",
+            onClick: () =>
+              requestSecureDelete(
+                `¿Estás seguro que quieres eliminar al usuario "${u.name}" (${u.email})?`,
+                async (adminPass) => {
+                  await adminDeleteUser(u, adminPass, state.user);
+                  await refreshUsersAndDropdowns();
+                  showToast(`Usuario ${u.email} eliminado.`, "success");
+                }
+              )
+          },
+          "🗑"
+        )
+      );
+    }
+
     usersBody.appendChild(
       el("tr", {}, [
-        el("td", { text: u.name }),
-        el("td", { text: u.email }),
-        el("td", { text: u.role }),
-        el("td", {}, toggleBtn)
+        el("td", { "data-label": "Nombre", text: u.name }),
+        el("td", { "data-label": "Correo", text: u.email }),
+        el("td", { "data-label": "Rol", text: u.role }),
+        el("td", { "data-label": "Acciones" }, el("div", { className: "action-bar" }, userActions))
       ])
     );
   }
@@ -978,4 +1102,159 @@ document.getElementById("emailSettingsForm").addEventListener("submit", (e) => {
     publicKey: document.getElementById("cfgEmailKey").value
   });
   showToast("Configuración de correo guardada.", "success");
+});
+
+// --- Cambiar Propia Contrasena (Todos los roles) ---
+const changePasswordModal = document.getElementById("changePasswordModal");
+const changePasswordForm = document.getElementById("changePasswordForm");
+
+document.getElementById("openChangePassBtn").addEventListener("click", () => {
+  changePasswordForm.reset();
+  changePasswordModal.classList.remove("hidden");
+});
+document.getElementById("closeChangePassBtn").addEventListener("click", () => {
+  changePasswordModal.classList.add("hidden");
+});
+changePasswordModal.addEventListener("click", (e) => {
+  if (e.target === changePasswordModal) changePasswordModal.classList.add("hidden");
+});
+
+changePasswordForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = document.getElementById("cpSubmitBtn");
+  btn.disabled = true;
+  try {
+    const cur = document.getElementById("cpCurrent").value;
+    const nw = document.getElementById("cpNew").value;
+    const conf = document.getElementById("cpConfirm").value;
+    if (nw !== conf) throw new Error("La nueva contraseña y su confirmación no coinciden.");
+    await changeOwnPassword(cur, nw, state.user);
+    changePasswordForm.reset();
+    changePasswordModal.classList.add("hidden");
+    showToast("Contraseña actualizada correctamente.", "success");
+  } catch (err) {
+    showToast(err.message || "Error al cambiar la contraseña.", "error");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// --- Confirmacion Segura en 2 Pasos + Clave Admin ---
+const confirmDeleteModal = document.getElementById("confirmDeleteModal");
+const deleteStep1 = document.getElementById("deleteStep1");
+const deleteStep2Form = document.getElementById("deleteStep2Form");
+const deleteConfirmText = document.getElementById("deleteConfirmText");
+const deleteAdminPasswordInput = document.getElementById("deleteAdminPassword");
+let pendingDeleteAction = null;
+
+function closeDeleteModal() {
+  pendingDeleteAction = null;
+  deleteStep2Form.reset();
+  confirmDeleteModal.classList.add("hidden");
+}
+
+function requestSecureDelete(message, onConfirmWithPassword) {
+  pendingDeleteAction = onConfirmWithPassword;
+  deleteConfirmText.textContent = message;
+  deleteStep1.classList.remove("hidden");
+  deleteStep2Form.classList.add("hidden");
+  deleteAdminPasswordInput.value = "";
+  confirmDeleteModal.classList.remove("hidden");
+}
+
+document.getElementById("deleteProceedBtn").addEventListener("click", () => {
+  deleteStep1.classList.add("hidden");
+  deleteStep2Form.classList.remove("hidden");
+  deleteAdminPasswordInput.focus();
+});
+
+document.getElementById("closeDeleteModalBtn").addEventListener("click", closeDeleteModal);
+document.getElementById("deleteCancelBtn1").addEventListener("click", closeDeleteModal);
+document.getElementById("deleteCancelBtn2").addEventListener("click", closeDeleteModal);
+confirmDeleteModal.addEventListener("click", (e) => {
+  if (e.target === confirmDeleteModal) closeDeleteModal();
+});
+
+deleteStep2Form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!pendingDeleteAction) return;
+  const btn = document.getElementById("deleteConfirmFinalBtn");
+  btn.disabled = true;
+  try {
+    const pass = deleteAdminPasswordInput.value;
+    await pendingDeleteAction(pass);
+    closeDeleteModal();
+  } catch (err) {
+    showToast(err.message || "No se pudo eliminar el registro.", "error");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// --- Camara en Vivo (sin perder avance en movil) ---
+const cameraModal = document.getElementById("cameraModal");
+const cameraVideo = document.getElementById("cameraVideo");
+const cameraCanvas = document.getElementById("cameraCanvas");
+const cameraModalTitle = document.getElementById("cameraModalTitle");
+const capturePhotoBtn = document.getElementById("capturePhotoBtn");
+let cameraStream = null;
+let cameraOnCapture = null;
+
+function stopCameraStream() {
+  if (cameraStream) {
+    cameraStream.getTracks().forEach((t) => t.stop());
+    cameraStream = null;
+  }
+  cameraVideo.srcObject = null;
+  cameraModal.classList.add("hidden");
+}
+
+document.getElementById("closeCameraBtn").addEventListener("click", stopCameraStream);
+cameraModal.addEventListener("click", (e) => {
+  if (e.target === cameraModal) stopCameraStream();
+});
+
+async function openInAppCamera(stageLabel, onCaptureFile, fallbackNativeClick) {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    fallbackNativeClick();
+    return;
+  }
+  try {
+    cameraStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" } },
+      audio: false
+    });
+    cameraVideo.srcObject = cameraStream;
+    cameraModalTitle.textContent = `📷 Cámara — ${stageLabel}`;
+    cameraOnCapture = onCaptureFile;
+    cameraModal.classList.remove("hidden");
+  } catch {
+    // Si el navegador/dispositivo bloquea WebRTC, usar camara nativa (con estado preservado)
+    fallbackNativeClick();
+  }
+}
+
+capturePhotoBtn.addEventListener("click", async () => {
+  if (!cameraStream || !cameraOnCapture) return;
+  capturePhotoBtn.disabled = true;
+  try {
+    const w = cameraVideo.videoWidth || 1280;
+    const h = cameraVideo.videoHeight || 720;
+    cameraCanvas.width = w;
+    cameraCanvas.height = h;
+    const ctx = cameraCanvas.getContext("2d");
+    ctx.drawImage(cameraVideo, 0, 0, w, h);
+
+    const blob = await new Promise((resolve) => cameraCanvas.toBlob(resolve, "image/jpeg", 0.9));
+    if (!blob) throw new Error("No se pudo capturar la imagen.");
+    const file = new File([blob], `captura-${Date.now()}.jpg`, { type: "image/jpeg" });
+
+    const cb = cameraOnCapture;
+    stopCameraStream();
+    await cb(file);
+  } catch (err) {
+    showToast(err.message || "Error al capturar foto.", "error");
+  } finally {
+    capturePhotoBtn.disabled = false;
+  }
 });

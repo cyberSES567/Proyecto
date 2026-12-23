@@ -5,7 +5,10 @@ import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   signOut,
-  onAuthStateChanged
+  onAuthStateChanged,
+  EmailAuthProvider,
+  reauthenticateWithCredential,
+  updatePassword
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import {
   initializeFirestore,
@@ -16,6 +19,8 @@ import {
   setDoc,
   addDoc,
   updateDoc,
+  deleteDoc,
+  writeBatch,
   query,
   where,
   orderBy,
@@ -27,7 +32,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 
 import { firebaseConfig, ticketConfig, authConfig } from "./config.js";
-import { sanitizeText, hasInjectionSignature, isValidEmail, isValidCoordinates } from "./security.js";
+import { sanitizeText, hasInjectionSignature, isValidEmail, isValidCoordinates, validateStrongPassword } from "./security.js";
 import { buildTicketEmailPayload, sendEmailViaEmailJS } from "./email-service.js";
 
 const app = initializeApp(firebaseConfig);
@@ -181,7 +186,7 @@ export async function adminCreateUser({ name, email, password, role }) {
   if (!cleanName || cleanName.length < 2) throw new Error("Nombre invalido.");
   if (!isValidEmail(cleanEmail)) throw new Error("Correo invalido.");
   if (!["admin", "tecnico", "cliente"].includes(role)) throw new Error("Rol invalido.");
-  if (!password || password.length < 6) throw new Error("La contrasena debe tener al menos 6 caracteres.");
+  validateStrongPassword(password);
 
   const secondaryName = "SecondaryUserCreator";
   const existing = getApps().find((a) => a.name === secondaryName);
@@ -209,6 +214,91 @@ export async function adminUpdateUserRole(uid, { role, active }) {
     role,
     active: Boolean(active)
   });
+}
+
+// --- Auditoria de Seguridad y Re-autenticacion ---
+
+export async function logSecurityEvent(event, detail, actor) {
+  if (!actor || !actor.uid) return;
+  try {
+    await addDoc(collection(db, "security_logs"), {
+      event: sanitizeText(event, 100),
+      detail: sanitizeText(detail || "", 500),
+      actorId: actor.uid,
+      actorEmail: sanitizeText(actor.email || "", 150),
+      actorRole: actor.role || "",
+      timestamp: serverTimestamp()
+    });
+  } catch (err) {
+    console.warn("No se pudo registrar evento de seguridad:", err);
+  }
+}
+
+export async function reauthenticateCurrentUser(password) {
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    throw new Error("No hay sesion activa para verificar identidad.");
+  }
+  if (!password) {
+    throw new Error("Debes ingresar tu contraseña actual.");
+  }
+  const cred = EmailAuthProvider.credential(user.email, password);
+  try {
+    await reauthenticateWithCredential(user, cred);
+  } catch (err) {
+    if (err.code === "auth/wrong-password" || err.code === "auth/invalid-credential") {
+      throw new Error("Contraseña incorrecta. Operación cancelada.");
+    }
+    throw err;
+  }
+}
+
+export async function changeOwnPassword(currentPassword, newPassword, actor) {
+  validateStrongPassword(newPassword);
+  if (currentPassword === newPassword) {
+    throw new Error("La nueva contraseña debe ser diferente a la actual.");
+  }
+  await reauthenticateCurrentUser(currentPassword);
+  await updatePassword(auth.currentUser, newPassword);
+  await logSecurityEvent("PASSWORD_CHANGED", `El usuario ${actor.email} cambio su propia contraseña.`, actor);
+}
+
+export async function adminDeleteTicket(ticket, adminPassword, actor) {
+  if (actor.role !== "admin") {
+    throw new Error("Solo el Administrador puede eliminar registros de tickets.");
+  }
+  await reauthenticateCurrentUser(adminPassword);
+
+  // Eliminar subcoleccion timeline en lotes
+  const timelineSnap = await getDocs(collection(db, "tickets", ticket.id, "timeline"));
+  if (!timelineSnap.empty) {
+    const batch = writeBatch(db);
+    timelineSnap.docs.forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+  }
+
+  await deleteDoc(doc(db, "tickets", ticket.id));
+  await logSecurityEvent(
+    "TICKET_DELETED",
+    `Ticket ${ticket.code} (${ticket.title}) eliminado por ${actor.email}.`,
+    actor
+  );
+}
+
+export async function adminDeleteUser(targetUser, adminPassword, actor) {
+  if (actor.role !== "admin") {
+    throw new Error("Solo el Administrador puede eliminar usuarios.");
+  }
+  if (targetUser.uid === actor.uid) {
+    throw new Error("No puedes eliminar tu propia cuenta de administrador.");
+  }
+  await reauthenticateCurrentUser(adminPassword);
+  await deleteDoc(doc(db, "users", targetUser.uid));
+  await logSecurityEvent(
+    "USER_DELETED",
+    `Usuario ${targetUser.email} (${targetUser.role}) eliminado del sistema por ${actor.email}.`,
+    actor
+  );
 }
 
 // --- Trazabilidad ---

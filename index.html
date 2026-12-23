@@ -64,7 +64,8 @@
           <span id="userNameDisplay" class="user-name">Usuario</span>
           <span id="userRoleBadge" class="role-badge">rol</span>
         </div>
-        <button type="button" id="logoutBtn" class="btn btn-ghost btn-sm">Salir</button>
+        <button type="button" id="openChangePassBtn" class="btn btn-outline btn-sm topbar-btn">🔑 Contraseña</button>
+        <button type="button" id="logoutBtn" class="btn btn-ghost btn-sm topbar-btn-ghost">Salir</button>
       </div>
     </header>
 
@@ -166,8 +167,8 @@
                 <input id="newUserEmail" type="email" required maxlength="150" />
               </div>
               <div class="form-group">
-                <label for="newUserPassword">Contraseña temporal (mín. 6 caracteres)</label>
-                <input id="newUserPassword" type="password" required minlength="6" />
+                <label for="newUserPassword">Contraseña temporal (mín. 8 car., Mayús/Minús/Núm)</label>
+                <input id="newUserPassword" type="password" required minlength="8" />
               </div>
               <div class="form-group">
                 <label for="newUserRole">Rol de acceso</label>
@@ -190,7 +191,7 @@
                     <th>Nombre</th>
                     <th>Correo</th>
                     <th>Rol</th>
-                    <th>Estado</th>
+                    <th>Acciones</th>
                   </tr>
                 </thead>
                 <tbody id="usersTableBody"></tbody>
@@ -256,6 +257,81 @@
       </div>
 
       <div id="modalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Change Own Password Modal -->
+  <div id="changePasswordModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-panel modal-sm">
+      <div class="modal-header">
+        <strong>Cambiar Mi Contraseña</strong>
+        <button type="button" id="closeChangePassBtn" class="btn btn-ghost btn-sm">✕</button>
+      </div>
+      <div class="modal-body">
+        <form id="changePasswordForm" class="stack-form">
+          <div class="form-group">
+            <label for="cpCurrent">Contraseña actual</label>
+            <input id="cpCurrent" type="password" required autocomplete="current-password" />
+          </div>
+          <div class="form-group">
+            <label for="cpNew">Nueva contraseña (mín. 8 car., Mayús, Minús, Número)</label>
+            <input id="cpNew" type="password" required minlength="8" autocomplete="new-password" />
+          </div>
+          <div class="form-group">
+            <label for="cpConfirm">Confirmar nueva contraseña</label>
+            <input id="cpConfirm" type="password" required minlength="8" autocomplete="new-password" />
+          </div>
+          <button type="submit" id="cpSubmitBtn" class="btn btn-primary btn-full">Actualizar Contraseña</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2-Step Secure Delete Confirmation Modal (Admin Only) -->
+  <div id="confirmDeleteModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-panel modal-sm">
+      <div class="modal-header">
+        <strong style="color:var(--danger);">⚠ Confirmar Eliminación</strong>
+        <button type="button" id="closeDeleteModalBtn" class="btn btn-ghost btn-sm">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="deleteStep1">
+          <p id="deleteConfirmText" style="margin-top:0;font-weight:600;"></p>
+          <p class="muted">Esta acción eliminará el registro permanentemente de la base de datos y quedará auditada.</p>
+          <div class="action-bar" style="justify-content:flex-end;">
+            <button type="button" id="deleteCancelBtn1" class="btn btn-outline btn-sm">Cancelar</button>
+            <button type="button" id="deleteProceedBtn" class="btn btn-danger btn-sm">Sí, eliminar</button>
+          </div>
+        </div>
+        <form id="deleteStep2Form" class="stack-form hidden">
+          <p style="margin:0;font-weight:600;">Verificación de identidad del Administrador</p>
+          <div class="form-group">
+            <label for="deleteAdminPassword">Introduzca su contraseña de Administrador:</label>
+            <input id="deleteAdminPassword" type="password" required autocomplete="current-password" placeholder="Contraseña del administrador" />
+          </div>
+          <div class="action-bar" style="justify-content:flex-end;">
+            <button type="button" id="deleteCancelBtn2" class="btn btn-outline btn-sm">Cancelar</button>
+            <button type="submit" id="deleteConfirmFinalBtn" class="btn btn-danger btn-sm">Confirmar y Eliminar</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- In-App Camera Modal (preserves progress without leaving page) -->
+  <div id="cameraModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-panel modal-sm">
+      <div class="modal-header">
+        <strong id="cameraModalTitle">📷 Cámara en Vivo</strong>
+        <button type="button" id="closeCameraBtn" class="btn btn-ghost btn-sm">✕ Cerrar</button>
+      </div>
+      <div class="modal-body">
+        <video id="cameraVideo" class="camera-video" autoplay playsinline muted></video>
+        <canvas id="cameraCanvas" class="hidden"></canvas>
+        <div class="action-bar" style="justify-content:center;">
+          <button type="button" id="capturePhotoBtn" class="btn btn-primary btn-full">📸 Tomar Foto y Subir</button>
+        </div>
+      </div>
     </div>
   </div>
 
