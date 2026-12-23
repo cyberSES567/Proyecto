@@ -36,37 +36,53 @@ export function saveEmailSettings({ serviceId, templateId, publicKey }) {
 }
 
 /**
- * Construye el resumen del ticket para el correo automatico al cliente.
+ * Construye el resumen del ticket para el correo automatico al cliente (Atendido o Cerrado).
  */
-export function buildTicketEmailPayload(ticket) {
+export function buildTicketEmailPayload(ticket, options = {}) {
   const clientEmail = sanitizeText(ticket.clientEmail || "", 150);
   if (!isValidEmail(clientEmail)) {
     return null;
   }
 
-  const subject = `[Ticket ${ticket.code}] Atencion finalizada - ${sanitizeText(ticket.title, 100)}`;
+  const isClosed = ticket.status === "cerrado";
+  const fromEmail = sanitizeText(options.fromEmail || "", 150);
+  const fromName = sanitizeText(options.fromName || "Administración / Soporte Técnico", 100);
+  const closeNote = sanitizeText(options.closeNote || "", 400);
+
+  const subject = isClosed
+    ? `[Ticket ${ticket.code}] Caso Cerrado - ${sanitizeText(ticket.title, 100)}`
+    : `[Ticket ${ticket.code}] Atención finalizada - ${sanitizeText(ticket.title, 100)}`;
+
   const bodyLines = [
     `Estimado/a ${sanitizeText(ticket.clientName || "Cliente", 100)},`,
     "",
-    `Le informamos que su ticket ${ticket.code} ha cambiado al estado: ${ticket.status.toUpperCase()}.`,
+    isClosed
+      ? `Le informamos que su ticket ${ticket.code} ha sido CERRADO oficialmente por el Administrador/Supervisor (${fromName}).`
+      : `Le informamos que su ticket ${ticket.code} ha pasado al estado: ${ticket.status.toUpperCase()}.`,
+    closeNote && isClosed ? `Observación de cierre: ${closeNote}` : "",
     "",
     `Detalle del servicio:`,
-    `- Titulo: ${sanitizeText(ticket.title, 150)}`,
-    `- Tecnico asignado: ${sanitizeText(ticket.assignedTechName || "No especificado", 100)}`,
+    `- Código de ticket: ${ticket.code}`,
+    `- Título: ${sanitizeText(ticket.title, 150)}`,
+    `- Técnico asignado: ${sanitizeText(ticket.assignedTechName || "No especificado", 100)}`,
     `- Hora de arribo: ${formatDateTime(ticket.arrivalTime)}`,
-    `- Inicio de atencion: ${formatDateTime(ticket.startTime)}`,
-    `- Fin de atencion: ${formatDateTime(ticket.endTime)}`,
+    `- Inicio de atención: ${formatDateTime(ticket.startTime)}`,
+    `- Fin de atención: ${formatDateTime(ticket.endTime)}`,
+    isClosed ? `- Fecha de cierre: ${formatDateTime(ticket.closedAt || new Date())}` : "",
     ticket.ritUrl ? `- Reporte RIT: ${ticket.ritUrl}` : "- Reporte RIT: No adjunto",
     ticket.signatureUrl ? `- Firma digital: ${ticket.signatureUrl}` : "",
     "",
-    "Puede consultar la trazabilidad completa y las fotografias ingresando al portal con su cuenta de cliente.",
+    "Puede consultar la trazabilidad completa y las fotografías ingresando al portal con su cuenta de cliente.",
     "",
     "Atentamente,",
-    "Equipo de Soporte Tecnico"
+    fromName,
+    fromEmail ? `(${fromEmail})` : ""
   ].filter(Boolean);
 
   return {
     to: clientEmail,
+    fromEmail,
+    fromName,
     subject,
     text: bodyLines.join("\n"),
     ticketCode: ticket.code,
@@ -76,7 +92,6 @@ export function buildTicketEmailPayload(ticket) {
 
 /**
  * Envia el correo via EmailJS si esta configurado en el cliente.
- * (Ademas, firebase-service.js siempre encola en Firestore `mail_queue` para backend/Cloud Functions).
  */
 export async function sendEmailViaEmailJS(payload) {
   if (!payload) return { sent: false, reason: "Correo de cliente no valido" };
@@ -99,6 +114,9 @@ export async function sendEmailViaEmailJS(payload) {
       user_id: publicKey,
       template_params: {
         to_email: payload.to,
+        from_email: payload.fromEmail || "",
+        from_name: payload.fromName || "Administrador",
+        reply_to: payload.fromEmail || "",
         subject: payload.subject,
         message: payload.text,
         ticket_code: payload.ticketCode
@@ -111,4 +129,19 @@ export async function sendEmailViaEmailJS(payload) {
   }
 
   return { sent: true };
+}
+
+/**
+ * Genera enlace directo a Gmail Web para envio manual en caso de no tener EmailJS configurado.
+ */
+export function buildGmailComposeUrl(payload) {
+  if (!payload) return "";
+  const params = new URLSearchParams({
+    view: "cm",
+    fs: "1",
+    to: payload.to,
+    su: payload.subject,
+    body: payload.text
+  });
+  return `https://mail.google.com/mail/?${params.toString()}`;
 }

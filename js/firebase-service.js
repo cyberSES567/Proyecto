@@ -24,6 +24,7 @@ import {
   query,
   where,
   orderBy,
+  limit,
   onSnapshot,
   runTransaction,
   serverTimestamp,
@@ -193,10 +194,29 @@ export async function adminCreateUser({ name, email, password, role }) {
   const secondaryApp = existing || initializeApp(firebaseConfig, secondaryName);
   const secondaryAuth = getAuth(secondaryApp);
 
-  const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, password);
-  await signOut(secondaryAuth);
+  let uid = "";
+  try {
+    const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, password);
+    uid = cred.user.uid;
+  } catch (err) {
+    if (err.code === "auth/email-already-in-use") {
+      // Si el usuario fue eliminado de Firestore pero sigue en Firebase Auth,
+      // intentamos validar con su contraseña para restaurar su perfil en Firestore.
+      try {
+        const existingCred = await signInWithEmailAndPassword(secondaryAuth, cleanEmail, password);
+        uid = existingCred.user.uid;
+      } catch {
+        throw new Error(
+          "Este correo ya existe en Firebase Authentication con otra contraseña. Elimínalo primero en Firebase Console → Authentication → Users o ingresa su contraseña anterior para restaurarlo."
+        );
+      }
+    } else {
+      throw err;
+    }
+  } finally {
+    await signOut(secondaryAuth).catch(() => {});
+  }
 
-  const uid = cred.user.uid;
   await setDoc(doc(db, "users", uid), {
     name: cleanName,
     email: cleanEmail,
@@ -278,6 +298,13 @@ export async function adminDeleteTicket(ticket, adminPassword, actor) {
   }
 
   await deleteDoc(doc(db, "tickets", ticket.id));
+
+  // Si ya no quedan tickets, reiniciar correlativo a 0 para empezar desde SL00001
+  const remaining = await getDocs(query(collection(db, "tickets"), limit(1)));
+  if (remaining.empty) {
+    await setDoc(doc(db, "counters", "tickets"), { seq: 0, updatedAt: serverTimestamp() }, { merge: true });
+  }
+
   await logSecurityEvent(
     "TICKET_DELETED",
     `Ticket ${ticket.code} (${ticket.title}) eliminado por ${actor.email}.`,
@@ -342,6 +369,12 @@ export async function createTicket({ title, description, clientId, clientName, c
 
   const counterRef = doc(db, "counters", "tickets");
   const ticketRef = doc(collection(db, "tickets"));
+
+  // Si no existe ningun ticket en la base de datos, asegurar que el correlativo empiece desde 1 (SL00001)
+  const existingTickets = await getDocs(query(collection(db, "tickets"), limit(1)));
+  if (existingTickets.empty) {
+    await setDoc(counterRef, { seq: 0, updatedAt: serverTimestamp() }, { merge: true });
+  }
 
   const retentionDate = new Date(Date.now() + ticketConfig.retentionDays * 24 * 60 * 60 * 1000);
   const retentionUntil = Timestamp.fromDate(retentionDate);
@@ -573,6 +606,7 @@ export async function closeTicket(ticket, note, actor) {
   if (actor.role !== "admin") {
     throw new Error("Solo el Administrador o Supervisor puede cerrar un ticket.");
   }
+  const nowTs = Timestamp.now();
   const cleanNote = sanitizeText(note || "Cierre conforme por supervision.", 500);
   await updateDoc(doc(db, "tickets", ticket.id), {
     status: "cerrado",
@@ -586,6 +620,18 @@ export async function closeTicket(ticket, note, actor) {
     action: "Ticket cerrado",
     detail: `Cerrado por ${actor.name}. ${cleanNote}`,
     actor
+  });
+
+  const closedTicket = {
+    ...ticket,
+    status: "cerrado",
+    closedAt: nowTs,
+    closedByName: actor.name || actor.email
+  };
+  return await triggerClientEmail(closedTicket, actor, {
+    fromEmail: actor.email,
+    fromName: actor.name || "Administrador",
+    closeNote: cleanNote
   });
 }
 
@@ -665,13 +711,14 @@ export async function attachTicketSignature(ticket, { signatureUrl, signerName, 
 
 // --- Envio de Correo Automatico ---
 
-async function triggerClientEmail(ticket, actor) {
-  const payload = buildTicketEmailPayload(ticket);
+async function triggerClientEmail(ticket, actor, options = {}) {
+  const payload = buildTicketEmailPayload(ticket, options);
   if (!payload) return { sent: false, reason: "El ticket no tiene un correo de cliente valido." };
 
   // 1) Guardar siempre en mail_queue (para Firebase Trigger Email / Cloud Functions)
   await addDoc(collection(db, "mail_queue"), {
     to: payload.to,
+    fromEmail: payload.fromEmail || actor.email || "",
     subject: payload.subject,
     message: {
       subject: payload.subject,
@@ -685,10 +732,11 @@ async function triggerClientEmail(ticket, actor) {
 
   // 2) Intentar envio directo con EmailJS si esta configurado
   try {
-    return await sendEmailViaEmailJS(payload);
+    const res = await sendEmailViaEmailJS(payload);
+    return { ...res, payload };
   } catch (err) {
     console.warn("Fallo EmailJS, pero quedo encolado en mail_queue:", err);
-    return { sent: false, queuedOnly: true, reason: err.message };
+    return { sent: false, queuedOnly: true, reason: err.message, payload };
   }
 }
 

@@ -30,7 +30,10 @@
         </div>
         <div class="form-group">
           <label for="loginPassword">Contraseña</label>
-          <input id="loginPassword" type="password" required placeholder="••••••••" autocomplete="current-password" />
+          <div class="password-field">
+            <input id="loginPassword" type="password" required placeholder="••••••••" autocomplete="current-password" />
+            <button type="button" class="toggle-pass-btn" data-toggle-password="loginPassword" aria-label="Mostrar contraseña">👁</button>
+          </div>
         </div>
         <button type="submit" id="loginBtn" class="btn btn-primary btn-full">Iniciar Sesión</button>
       </form>
@@ -48,7 +51,6 @@
         <div class="brand-logo sm">ST</div>
         <div>
           <span class="topbar-title">Control Técnico</span>
-          <span class="topbar-sub">Retención mínima 2 años · Nomenclatura correlativa</span>
         </div>
       </div>
 
@@ -168,7 +170,17 @@
               </div>
               <div class="form-group">
                 <label for="newUserPassword">Contraseña temporal (mín. 8 car., Mayús/Minús/Núm)</label>
-                <input id="newUserPassword" type="password" required minlength="8" />
+                <div class="password-field">
+                  <input id="newUserPassword" type="password" required minlength="8" autocomplete="new-password" />
+                  <button type="button" class="toggle-pass-btn" data-toggle-password="newUserPassword" aria-label="Mostrar contraseña">👁</button>
+                </div>
+              </div>
+              <div class="form-group">
+                <label for="newUserPasswordConfirm">Confirmar contraseña</label>
+                <div class="password-field">
+                  <input id="newUserPasswordConfirm" type="password" required minlength="8" autocomplete="new-password" />
+                  <button type="button" class="toggle-pass-btn" data-toggle-password="newUserPasswordConfirm" aria-label="Mostrar contraseña">👁</button>
+                </div>
               </div>
               <div class="form-group">
                 <label for="newUserRole">Rol de acceso</label>
@@ -222,7 +234,7 @@
 
           <div class="card">
             <h2>Correo Automático (EmailJS + Cola Firestore)</h2>
-            <p class="muted">Al marcar un ticket como <strong>Atendido</strong>, se encola en Firestore <code>mail_queue</code> y se envía por EmailJS si está configurado.</p>
+            <p class="muted">Al marcar un ticket como <strong>Atendido</strong> o al <strong>Cerrarlo</strong> por el Administrador, se encola en Firestore <code>mail_queue</code> y se envía automáticamente desde tu Gmail vía EmailJS si está configurado.</p>
             <form id="emailSettingsForm" class="stack-form">
               <div class="form-group">
                 <label for="cfgEmailService">EmailJS Service ID</label>
@@ -271,15 +283,24 @@
         <form id="changePasswordForm" class="stack-form">
           <div class="form-group">
             <label for="cpCurrent">Contraseña actual</label>
-            <input id="cpCurrent" type="password" required autocomplete="current-password" />
+            <div class="password-field">
+              <input id="cpCurrent" type="password" required autocomplete="current-password" />
+              <button type="button" class="toggle-pass-btn" data-toggle-password="cpCurrent" aria-label="Mostrar contraseña">👁</button>
+            </div>
           </div>
           <div class="form-group">
             <label for="cpNew">Nueva contraseña (mín. 8 car., Mayús, Minús, Número)</label>
-            <input id="cpNew" type="password" required minlength="8" autocomplete="new-password" />
+            <div class="password-field">
+              <input id="cpNew" type="password" required minlength="8" autocomplete="new-password" />
+              <button type="button" class="toggle-pass-btn" data-toggle-password="cpNew" aria-label="Mostrar contraseña">👁</button>
+            </div>
           </div>
           <div class="form-group">
             <label for="cpConfirm">Confirmar nueva contraseña</label>
-            <input id="cpConfirm" type="password" required minlength="8" autocomplete="new-password" />
+            <div class="password-field">
+              <input id="cpConfirm" type="password" required minlength="8" autocomplete="new-password" />
+              <button type="button" class="toggle-pass-btn" data-toggle-password="cpConfirm" aria-label="Mostrar contraseña">👁</button>
+            </div>
           </div>
           <button type="submit" id="cpSubmitBtn" class="btn btn-primary btn-full">Actualizar Contraseña</button>
         </form>
@@ -307,7 +328,10 @@
           <p style="margin:0;font-weight:600;">Verificación de identidad del Administrador</p>
           <div class="form-group">
             <label for="deleteAdminPassword">Introduzca su contraseña de Administrador:</label>
-            <input id="deleteAdminPassword" type="password" required autocomplete="current-password" placeholder="Contraseña del administrador" />
+            <div class="password-field">
+              <input id="deleteAdminPassword" type="password" required autocomplete="current-password" placeholder="Contraseña del administrador" />
+              <button type="button" class="toggle-pass-btn" data-toggle-password="deleteAdminPassword" aria-label="Mostrar contraseña">👁</button>
+            </div>
           </div>
           <div class="action-bar" style="justify-content:flex-end;">
             <button type="button" id="deleteCancelBtn2" class="btn btn-outline btn-sm">Cancelar</button>

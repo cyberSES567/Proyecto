@@ -3,7 +3,7 @@
  * 1) sendMailOnQueue: Envia automaticamente el correo al cliente cuando se crea un doc en `mail_queue`.
  * 2) appSignatureWebhook: Endpoint HTTPS para que una app movil nativa envie firma automatica al ticket.
  */
-const { onDocumentCreated } = require("firebase-functions/v2/firestore");
+const { onDocumentCreated, onDocumentDeleted } = require("firebase-functions/v2/firestore");
 const { onRequest } = require("firebase-functions/v2/https");
 const admin = require("firebase-admin");
 const nodemailer = require("nodemailer");
@@ -87,5 +87,18 @@ exports.appSignatureWebhook = onRequest({ cors: true }, async (req, res) => {
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Error interno del servidor." });
+  }
+});
+
+// Elimina tambien la cuenta en Firebase Auth cuando el Admin borra users/{uid}
+exports.deleteAuthUserOnUserDeleted = onDocumentDeleted("users/{uid}", async (event) => {
+  const uid = event.params.uid;
+  try {
+    await admin.auth().deleteUser(uid);
+    console.log("Usuario eliminado de Firebase Auth:", uid);
+  } catch (err) {
+    if (err.code !== "auth/user-not-found") {
+      console.error("Error eliminando usuario de Auth:", err);
+    }
   }
 });

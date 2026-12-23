@@ -17,7 +17,7 @@ import {
   uploadToCloudinary,
   dataUrlToPngBlob
 } from "./cloudinary-service.js";
-import { getEmailSettings, saveEmailSettings } from "./email-service.js";
+import { getEmailSettings, saveEmailSettings, buildTicketEmailPayload, buildGmailComposeUrl } from "./email-service.js";
 import {
   loginUser,
   logoutUser,
@@ -488,8 +488,16 @@ function renderTicketModal(ticket) {
           actionBtn("🔒 Cerrar Ticket (Supervisor)", "btn-danger", async () => {
             const note = window.prompt("Nota de cierre (opcional):", "Cierre conforme.");
             if (note === null) return;
-            await closeTicket(ticket, note, state.user);
-            showToast("Ticket cerrado definitivamente.", "success");
+            const mailRes = await closeTicket(ticket, note, state.user);
+            if (mailRes?.sent) {
+              showToast("Ticket cerrado y correo enviado automáticamente al Gmail del cliente.", "success");
+            } else {
+              showToast("Ticket cerrado. Abriendo borrador en Gmail para notificar al cliente...", "success");
+              if (mailRes?.payload) {
+                const gmailUrl = buildGmailComposeUrl(mailRes.payload);
+                if (gmailUrl) window.open(gmailUrl, "_blank", "noopener,noreferrer");
+              }
+            }
           })
         );
       }
@@ -500,26 +508,51 @@ function renderTicketModal(ticket) {
   }
 
   if (isAdmin) {
+    const adminBtns = [];
+    if (ticket.status === "cerrado" && ticket.clientEmail) {
+      const closedPayload = buildTicketEmailPayload(ticket, {
+        fromEmail: state.user.email,
+        fromName: state.user.name || "Administrador"
+      });
+      if (closedPayload) {
+        adminBtns.push(
+          el(
+            "a",
+            {
+              className: "btn btn-outline btn-sm",
+              href: buildGmailComposeUrl(closedPayload),
+              target: "_blank",
+              rel: "noopener noreferrer"
+            },
+            "✉ Enviar por Gmail"
+          )
+        );
+      }
+    }
+    adminBtns.push(
+      el(
+        "button",
+        {
+          type: "button",
+          className: "btn btn-danger btn-sm",
+          onClick: () =>
+            requestSecureDelete(
+              `¿Estás seguro que quieres eliminar el ticket ${ticket.code} ("${ticket.title}")?`,
+              async (adminPass) => {
+                await adminDeleteTicket(ticket, adminPass, state.user);
+                closeTicketModal();
+                showToast(`Ticket ${ticket.code} eliminado.`, "success");
+              }
+            )
+        },
+        "🗑 Eliminar Registro"
+      )
+    );
+
     modalBody.appendChild(
       el("div", { className: "detail-section", style: "display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;" }, [
-        el("span", { className: "muted", text: "Zona de Administración: eliminación definitiva con clave de seguridad." }),
-        el(
-          "button",
-          {
-            type: "button",
-            className: "btn btn-danger btn-sm",
-            onClick: () =>
-              requestSecureDelete(
-                `¿Estás seguro que quieres eliminar el ticket ${ticket.code} ("${ticket.title}")?`,
-                async (adminPass) => {
-                  await adminDeleteTicket(ticket, adminPass, state.user);
-                  closeTicketModal();
-                  showToast(`Ticket ${ticket.code} eliminado.`, "success");
-                }
-              )
-          },
-          "🗑 Eliminar Registro"
-        )
+        el("span", { className: "muted", text: "Zona de Administración: notificación y eliminación segura." }),
+        el("div", { className: "action-bar" }, adminBtns)
       ])
     );
   }
@@ -1060,10 +1093,15 @@ document.getElementById("createTicketForm").addEventListener("submit", async (e)
 document.getElementById("createUserForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
+    const pass = document.getElementById("newUserPassword").value;
+    const confirmPass = document.getElementById("newUserPasswordConfirm").value;
+    if (pass !== confirmPass) {
+      throw new Error("Las contraseñas no coinciden. Verifica e intenta de nuevo.");
+    }
     await adminCreateUser({
       name: document.getElementById("newUserName").value,
       email: document.getElementById("newUserEmail").value,
-      password: document.getElementById("newUserPassword").value,
+      password: pass,
       role: document.getElementById("newUserRole").value
     });
     e.target.reset();
@@ -1072,6 +1110,18 @@ document.getElementById("createUserForm").addEventListener("submit", async (e) =
   } catch (err) {
     showToast(err.message, "error");
   }
+});
+
+// --- Boton Ver / Ocultar Contrasena (ojito) ---
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-toggle-password]");
+  if (!btn) return;
+  const inputId = btn.getAttribute("data-toggle-password");
+  const input = document.getElementById(inputId);
+  if (!input) return;
+  const isPass = input.type === "password";
+  input.type = isPass ? "text" : "password";
+  btn.textContent = isPass ? "🙈" : "👁";
 });
 
 function loadSettingsForms() {
