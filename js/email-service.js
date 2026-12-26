@@ -53,6 +53,11 @@ export function buildTicketEmailPayload(ticket, options = {}) {
     ? `[Ticket ${ticket.code}] Caso Cerrado - ${sanitizeText(ticket.title, 100)}`
     : `[Ticket ${ticket.code}] Atención finalizada - ${sanitizeText(ticket.title, 100)}`;
 
+  const portalUrl =
+    typeof window !== "undefined" && window.location
+      ? `${window.location.origin}${window.location.pathname}`
+      : "";
+
   const bodyLines = [
     `Estimado/a ${sanitizeText(ticket.clientName || "Cliente", 100)},`,
     "",
@@ -69,10 +74,16 @@ export function buildTicketEmailPayload(ticket, options = {}) {
     `- Inicio de atención: ${formatDateTime(ticket.startTime)}`,
     `- Fin de atención: ${formatDateTime(ticket.endTime)}`,
     isClosed ? `- Fecha de cierre: ${formatDateTime(ticket.closedAt || new Date())}` : "",
-    ticket.ritUrl ? `- Reporte RIT: ${ticket.ritUrl}` : "- Reporte RIT: No adjunto",
-    ticket.signatureUrl ? `- Firma digital: ${ticket.signatureUrl}` : "",
+    ticket.ritUrl
+      ? "- Reporte RIT: Adjunto — disponible en el portal de clientes (requiere inicio de sesión)"
+      : "- Reporte RIT: No adjunto",
+    ticket.signatureUrl
+      ? "- Firma digital: Registrada — disponible en el portal de clientes (requiere inicio de sesión)"
+      : "",
     "",
-    "Puede consultar la trazabilidad completa y las fotografías ingresando al portal con su cuenta de cliente.",
+    portalUrl
+      ? `Puede consultar la trazabilidad completa, fotografías, RIT y firma digital iniciando sesión en su portal de cliente: ${portalUrl}`
+      : "Puede consultar la trazabilidad completa, fotografías, RIT y firma digital ingresando al portal con su cuenta de cliente.",
     "",
     "Atentamente,",
     fromName,

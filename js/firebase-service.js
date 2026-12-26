@@ -681,6 +681,7 @@ export async function attachTicketRit(ticket, asset, actor) {
   const filename = sanitizeText(asset.originalFilename || "RIT", 120);
   await updateDoc(doc(db, "tickets", ticket.id), {
     ritUrl: asset.url,
+    ritPublicId: asset.publicId || "",
     ritFilename: filename,
     updatedAt: serverTimestamp()
   });
@@ -692,10 +693,11 @@ export async function attachTicketRit(ticket, asset, actor) {
   });
 }
 
-export async function attachTicketSignature(ticket, { signatureUrl, signerName, source = "web" }, actor) {
+export async function attachTicketSignature(ticket, { signatureUrl, signaturePublicId = "", signerName, source = "web" }, actor) {
   const cleanSigner = sanitizeText(signerName || "Cliente", 100);
   await updateDoc(doc(db, "tickets", ticket.id), {
     signatureUrl,
+    signaturePublicId: sanitizeText(signaturePublicId, 200),
     signerName: cleanSigner,
     signatureSource: source,
     signedAt: serverTimestamp(),
